@@ -102,13 +102,14 @@ class ReplayProcessQueue {
     return { ...taskData, replayRecordId: recordId, skipped: false };
   }
 
-  async enqueuePrincipal({ principalId, count = 1, skipCompleted = true, dryRun = false }) {
+  async enqueuePrincipal({ principalId, count = 1, skipCompleted = true, allowedStatuses = null, dryRun = false }) {
     const records = await ReplayService.listRecords(principalId, {
       page: 1,
       page_size: count,
-      status: skipCompleted ? undefined : undefined,
+      status: undefined,
     });
     const candidates = records.rows.filter((row) => {
+      if (allowedStatuses && allowedStatuses.length) return allowedStatuses.includes(row.status);
       if (!skipCompleted) return true;
       return !['completed', 'backed_up'].includes(row.status);
     });

@@ -788,7 +788,8 @@ async function runFileScan() {
  * 8. 执行自动 HLS 生成。
  * 9. 扫描待自动投稿的文件。
  * 10. 扫描待 AI 弹幕分析的快手已完成会话（只入队，不等待）。
- * 11. 触发回放自动拉取（只取号，不等待；内部按配置自我限频）。
+ * 11. 回放自动拉取：定时 cron 判定（scheduledTick，分钟级）+ 下播触发扫描
+ *    （scanSessionsInBackground，30 分钟自我限频），都只取号不等待。
  * 12. 设置定时器以指定的间隔再次执行本函数。
  *
  * @returns {Promise<void>} 无返回值，错误会在内部捕获并打印日志
@@ -810,9 +811,11 @@ async function runWatchdog() {
     await checkSessionHLS();
     await UploadService.scanPendingAutoUpload();
     await checkSessionAnalysis();
-    // v1.15.0 回放自动触发：只取号不等待（内部按 replay_auto_trigger_scan_interval_seconds
-    // 自我限频，默认 30 分钟一轮），syncRecords 是外网 HTTP，绝不能 await
-    ReplayAutoTrigger.scanInBackground();
+    // v1.15.0 回放自动触发：两条路径都只取号不等待，syncRecords 是外网 HTTP，绝不能 await。
+    // - scheduledTick：cron 定时拉取，分钟级判定，每拍都判（内部分钟锁去重）
+    // - scanSessionsInBackground：下播触发，按 replay_auto_trigger_scan_interval_seconds 自我限频（默认 30 分钟）
+    ReplayAutoTrigger.scheduledTick();
+    ReplayAutoTrigger.scanSessionsInBackground();
   } catch (err) {
     log.error('[看门狗] 异常:', err.message);
   } finally {

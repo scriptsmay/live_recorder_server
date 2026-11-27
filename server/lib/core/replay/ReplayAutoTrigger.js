@@ -83,7 +83,13 @@ const ENQUEUE_STATUSES = Object.freeze(['pending', 'extracted', 'downloaded', 'c
 // 单轮扫描最多处理的主播数：防止一次配置失误把多主播串行外网调用压进同一轮
 const MAX_PRINCIPALS_PER_SCAN = 3;
 
-let running = false;
+// 两条路径各自独立的进行中守卫：会话模式卡在外网 syncRecords 时，
+// cron 定时模式必须还能每拍照判（分钟级，不能被挡住）。
+let scheduledRunning = false;
+let sessionRunning = false;
+// 会话模式每轮最多处理 MAX_PRINCIPALS_PER_SCAN 个主播；用游标轮转避免
+// 固定从 principal_id 最小的开始截断，导致第 4 个及以后的主播永远轮不到。
+let scanRound = 0;
 
 function parsePositiveInt(value, fallback) {
   const parsed = parseInt(value, 10);
@@ -117,7 +123,10 @@ function parseCronField(field, min, max) {
   const values = new Set();
   for (const part of String(field).split(',')) {
     if (!part) return null;
-    const [rangePart, stepPart] = part.split('/');
+    // 拒绝 `*/2/3`、`1-2-3` 这类多出来的斜杠/连字符，避免把非法表达式静默解释成别的语义
+    const slashParts = part.split('/');
+    if (slashParts.length > 2) return null;
+    const [rangePart, stepPart] = slashParts;
     const step = stepPart === undefined ? 1 : parseInt(stepPart, 10);
     if (!Number.isFinite(step) || step <= 0) return null;
 
@@ -127,7 +136,9 @@ function parseCronField(field, min, max) {
       start = min;
       end = max;
     } else if (rangePart.includes('-')) {
-      const [from, to] = rangePart.split('-').map((v) => parseInt(v, 10));
+      const rangeParts = rangePart.split('-');
+      if (rangeParts.length !== 2) return null;
+      const [from, to] = rangeParts.map((v) => parseInt(v, 10));
       start = from;
       end = to;
     } else {
@@ -422,7 +433,14 @@ async function runScheduledPrincipal(principalId, cronExpr, config, now = new Da
 
   const replayQueue = require('../ReplayProcessQueue');
   try {
-    const result = await replayQueue.enqueuePrincipal({ principalId, count, skipCompleted: true });
+    const result = await replayQueue.enqueuePrincipal({
+      principalId,
+      count,
+      skipCompleted: true,
+      // v1.15.0：定时模式同样只入队「尚未开始 / 流水线中断」的状态，
+      // 不能复用 enqueuePrincipal 的默认过滤（那会连 failed/cancelled/uploaded 一起重新拉起）。
+      allowedStatuses: ENQUEUE_STATUSES,
+    });
     log.info(
       `[回放自动触发] principal=${principalId} cron='${cronExpr}' count=${count} enqueued=${result.enqueued} skipped=${result.skipped}`
     );
@@ -442,7 +460,10 @@ async function runScheduledPass(config, now = new Date()) {
   const scheduled = await listScheduledPrincipals();
   if (!scheduled.length) return [];
   const results = [];
-  for (const item of scheduled.slice(0, MAX_PRINCIPALS_PER_SCAN)) {
+  // 定时模式必须逐个判定所有配置了 cron 的主播：cron 是分钟级，这一拍不判就可能整分钟错过。
+  // 真正的限流靠 `replay:auto-trigger:scheduled:{principal}:{分钟}` 的 SET NX 分钟锁
+  // 与串行 await 完成，不能在这里按 MAX_PRINCIPALS_PER_SCAN 截断（那会让第 4 个及以后的主播永远不触发）。
+  for (const item of scheduled) {
     try {
       results.push(await runScheduledPrincipal(item.principal_id, item.expr, config, now));
     } catch (err) {
@@ -454,56 +475,99 @@ async function runScheduledPass(config, now = new Date()) {
 }
 
 /**
- * 单轮扫描。`ignoreInterval=true` 供手动触发/联调使用（跳过 Redis 取号，不写扫描锁）。
+ * 会话模式单轮：受 `replay_auto_trigger_scan_interval_seconds` 的 Redis 取号限频。
+ * `ignoreInterval=true` 供手动触发/联调使用（跳过取号，不写扫描锁）。
+ */
+async function scanSessions(config, { ignoreInterval = false } = {}) {
+  if (!ignoreInterval) {
+    // Redis 不可用时 fail-closed：不取号、不扫描，避免每 30 秒的看门狗节拍都去打快手接口
+    const acquired = await redis
+      .set(SCAN_LOCK_KEY, String(Date.now()), { NX: true, EX: config.scanIntervalSeconds })
+      .catch(() => null);
+    if (!acquired) return { skipped: 'not_due', principals: [] };
+  }
+
+  const principals = await listAutoTriggerPrincipals();
+  if (!principals.length) return { skipped: 'no_principal', principals: [] };
+
+  const results = [];
+  // 游标轮转：每轮仍最多 MAX_PRINCIPALS_PER_SCAN 个，但起点轮换，避免后面的主播被永久饿死
+  const start = scanRound % principals.length;
+  const ordered = principals.slice(start).concat(principals.slice(0, start));
+  const batch = ordered.slice(0, MAX_PRINCIPALS_PER_SCAN);
+  scanRound = (scanRound + batch.length) % principals.length;
+  for (const principalId of batch) {
+    results.push(await processPrincipal(principalId, config));
+  }
+  return { principals: results };
+}
+
+/**
+ * 组合扫描（手动触发入口 `/api/replay/auto-trigger/scan`）：定时模式 + 会话模式各跑一遍。
  *
- * 返回每主播的处理结果，方便 API 手动触发时直接看到判定原因。
+ * 返回每主播的处理结果，方便手动触发时直接看到判定原因。
  */
 async function scan({ ignoreInterval = false, now = new Date() } = {}) {
   const config = await readConfig();
   if (!config.enabled) return { skipped: 'disabled' };
   if (!config.replayEnabled) return { skipped: 'replay_disabled' };
 
-  // 定时模式先跑：分钟级判定不能被 30 分钟粒度取号挡住
   const scheduled = await runScheduledPass(config, now);
+  const session = await scanSessions(config, { ignoreInterval });
+  return { principals: session.principals, skipped: session.skipped, scheduled };
+}
 
-  if (!ignoreInterval) {
-    // Redis 不可用时 fail-closed：不取号、不扫描，避免每 30 秒的看门狗节拍都去打快手接口
-    const acquired = await redis
-      .set(SCAN_LOCK_KEY, String(Date.now()), { NX: true, EX: config.scanIntervalSeconds })
-      .catch(() => null);
-    if (!acquired) return { skipped: 'not_due', scheduled };
-  }
+async function runScheduledPassGuarded() {
+  const config = await readConfig();
+  if (!config.enabled) return [];
+  if (!config.replayEnabled) return [];
+  return runScheduledPass(config);
+}
 
-  const principals = await listAutoTriggerPrincipals();
-  if (!principals.length) return { skipped: 'no_principal', principals: [], scheduled };
-
-  const results = [];
-  for (const principalId of principals.slice(0, MAX_PRINCIPALS_PER_SCAN)) {
-    results.push(await processPrincipal(principalId, config));
-  }
-  return { principals: results, scheduled };
+async function runSessionScanGuarded() {
+  const config = await readConfig();
+  if (!config.enabled) return { skipped: 'disabled' };
+  if (!config.replayEnabled) return { skipped: 'replay_disabled' };
+  return scanSessions(config, {});
 }
 
 /**
- * 看门狗调用的入口：fire-and-forget，绝不 await、绝不冒泡异常。
+ * 看门狗调用的两个入口：都是 fire-and-forget，绝不 await、绝不冒泡异常。
  *
  * 看门狗主循环是串行的（`server/lib/core/watchdog.js` 的 runWatchdog 逐项 await），
- * syncRecords 是外网 HTTP（15s 超时），同步等待会拖慢僵死检测、转码、投稿等全部扫描项。
+ * 而 syncRecords 是外网 HTTP（15s 超时），同步等待会拖慢僵死检测、转码、投稿等全部扫描项，
+ * 所以两条路径都只取号不等待。两者各自独立守卫：
+ *
+ * - `scheduledTick()`：cron 是分钟级判定，每拍都要判，且不能被会话扫描的进行中状态挡住；
+ *   自己的 `scheduledRunning` 守卫防堆积，分钟锁防同分钟重复触发。
+ * - `scanSessionsInBackground()`：会话模式低频，30 分钟 Redis 取号 + `sessionRunning` 守卫。
  */
-function scanInBackground() {
-  if (running) return;
-  running = true;
+function scheduledTick() {
+  if (scheduledRunning) return;
+  scheduledRunning = true;
   Promise.resolve()
-    .then(() => scan())
-    .catch((err) => log.error('[回放自动触发] 扫描异常:', err.message))
+    .then(() => runScheduledPassGuarded())
+    .catch((err) => log.error('[回放自动触发] 定时模式扫描异常:', err.message))
     .finally(() => {
-      running = false;
+      scheduledRunning = false;
+    });
+}
+
+function scanSessionsInBackground() {
+  if (sessionRunning) return;
+  sessionRunning = true;
+  Promise.resolve()
+    .then(() => runSessionScanGuarded())
+    .catch((err) => log.error('[回放自动触发] 会话模式扫描异常:', err.message))
+    .finally(() => {
+      sessionRunning = false;
     });
 }
 
 module.exports = {
   scan,
-  scanInBackground,
+  scheduledTick,
+  scanSessionsInBackground,
   // 单测入口
   _internals: {
     ENQUEUE_STATUSES,
@@ -520,11 +584,16 @@ module.exports = {
     processPrincipal,
     runScheduledPrincipal,
     runScheduledPass,
+    scanSessions,
     resetRunning: () => {
-      running = false;
+      scheduledRunning = false;
+      sessionRunning = false;
     },
     resetCache: () => {
       scheduledPrincipalsCache = { at: 0, rows: [] };
+    },
+    resetScanRound: () => {
+      scanRound = 0;
     },
   },
 };

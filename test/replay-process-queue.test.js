@@ -123,6 +123,29 @@ describe('ReplayProcessQueue', () => {
     expect(redis.lPush).toHaveBeenCalledTimes(1);
   });
 
+  test('enqueuePrincipal 支持 allowedStatuses 白名单（自动触发用，排除 failed/cancelled/uploaded）', async () => {
+    ReplayService.listRecords.mockResolvedValue({
+      rows: [
+        { id: 10, status: 'pending' },
+        { id: 11, status: 'failed' },
+        { id: 12, status: 'cancelled' },
+        { id: 13, status: 'uploaded' },
+        { id: 14, status: 'downloaded' },
+      ],
+      total: 5,
+    });
+    ReplayUploadService.getBlockingUploadRecord.mockResolvedValue(null);
+
+    const result = await replayQueue.enqueuePrincipal({
+      principalId: 'abc',
+      count: 5,
+      allowedStatuses: ['pending', 'extracted', 'downloaded', 'cut', 'fixed', 'upload_started'],
+    });
+
+    expect(result).toEqual({ enqueued: 2, skipped: 0 });
+    expect(redis.lPush).toHaveBeenCalledTimes(2);
+  });
+
   test('processTask 获取不到记录时直接返回', async () => {
     ReplayService.getRecord.mockResolvedValue(null);
 

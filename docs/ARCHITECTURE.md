@@ -913,7 +913,8 @@ pending → extracted → downloaded → cut → fixed → uploaded → complete
 - **定时拉取（cron 模式）**：`replay_settings.auto_trigger_schedule` 配 cron（如 `30 6 * * *`）。到点 `syncRecords(count)` + `enqueuePrincipal(count, skipCompleted)`，把最近 `max_count_per_run` 条未完成的入队；**不需要录制会话**，面向只想要回放一条龙、从不录直播的主播（如句号）。cron 按服务器时区（`TZ=Asia/Shanghai`）分钟粒度判定，同分钟靠 `replay:auto-trigger:scheduled:{principal}:{分钟}` 的 `SET NX` 去重，因此不会被下播模式的 30 分钟扫描周期挡住。
 
 ```text
-看门狗每 30s 调 ReplayAutoTrigger.scanInBackground()   ← fire-and-forget，绝不 await
+看门狗每 30s 调 ReplayAutoTrigger.scheduledTick()（cron，分钟级）与
+ReplayAutoTrigger.scanSessionsInBackground()（下播触发，30 分钟限频），都 fire-and-forget，绝不 await
   └── Redis SET NX 取号（默认 1800s 一轮）
         └── replay_settings(key='auto_trigger', value='true') 的主播
               ├─ 无存活快手房间 / 仍在直播 → 跳过

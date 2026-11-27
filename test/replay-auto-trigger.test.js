@@ -3,7 +3,7 @@
  *
  * 覆盖：全局总开关、replay_enabled、扫描限频、无主播、直播中跳过、
  * 无已结束会话、窗口内无回放、状态白名单、双回放、同步失败节流通知、
- * scanInBackground 的 fire-and-forget 语义。
+ * scheduledTick / scanSessionsInBackground 的 fire-and-forget 语义。
  */
 
 jest.mock('../server/db/index', () => ({ query: jest.fn() }));
@@ -84,6 +84,7 @@ describe('ReplayAutoTrigger', () => {
     jest.clearAllMocks();
     ReplayAutoTrigger._internals.resetRunning();
     ReplayAutoTrigger._internals.resetCache();
+    ReplayAutoTrigger._internals.resetScanRound();
     ReplayService.extractPrincipalId.mockImplementation((url) =>
       /live\.kuaishou\.com/.test(String(url || '')) ? PRINCIPAL : null
     );
@@ -328,29 +329,95 @@ describe('ReplayAutoTrigger', () => {
     expect(ReplayService.syncRecords).not.toHaveBeenCalled();
   });
 
-  test('scanInBackground 是 fire-and-forget：同步异常不外抛', async () => {
+  test('scanSessionsInBackground 是 fire-and-forget：会话扫描异常不外抛', async () => {
     mockSettings();
     mockDb({ sessions: [session] });
     ReplayService.syncRecords.mockRejectedValue(new Error('网络错误'));
 
-    expect(() => ReplayAutoTrigger.scanInBackground()).not.toThrow();
+    expect(() => ReplayAutoTrigger.scanSessionsInBackground()).not.toThrow();
     await new Promise((resolve) => setImmediate(resolve));
     await new Promise((resolve) => setImmediate(resolve));
 
     expect(notify.send).toHaveBeenCalled();
   });
 
-  test('scanInBackground 在上一轮未结束时不重入', async () => {
+  test('scanSessionsInBackground 在上一轮未结束时不重入', async () => {
     mockSettings();
     mockDb({ sessions: [] });
 
-    ReplayAutoTrigger.scanInBackground();
-    ReplayAutoTrigger.scanInBackground();
+    ReplayAutoTrigger.scanSessionsInBackground();
+    ReplayAutoTrigger.scanSessionsInBackground();
     await new Promise((resolve) => setImmediate(resolve));
     await new Promise((resolve) => setImmediate(resolve));
 
     const principalQueries = pool.query.mock.calls.filter((call) => String(call[0]).includes("key = 'auto_trigger'"));
     expect(principalQueries.length).toBe(1);
+  });
+
+  test('会话模式超过 3 个主播时轮转扫描，后面的主播不会永远轮不到', async () => {
+    mockSettings();
+    const principals = ['p1', 'p2', 'p3', 'p4'];
+    mockDb({
+      principals,
+      rooms: principals.map((p) => ({
+        id: p.charCodeAt(1),
+        room_url: `https://live.kuaishou.com/u/${p}`,
+        polling_enabled: false,
+      })),
+      sessions: [session],
+      records: [],
+    });
+    ReplayService.extractPrincipalId.mockImplementation((url) => {
+      const match = /live\.kuaishou\.com\/u\/([^/?#]+)/.exec(String(url || ''));
+      return match ? match[1] : null;
+    });
+
+    await ReplayAutoTrigger.scan({ ignoreInterval: true });
+    await ReplayAutoTrigger.scan({ ignoreInterval: true });
+
+    const synced = ReplayService.syncRecords.mock.calls.map((call) => call[0].principal_id);
+    expect(new Set(synced).size).toBe(4);
+  });
+
+  test('会话模式卡住时，scheduledTick 仍能单独跑定时模式', async () => {
+    mockSettings();
+    const scheduled = [{ principal_id: 'jvhao', expr: '* * * * *' }];
+    pool.query.mockImplementation(async (sql) => {
+      if (sql.includes('FROM replay_settings')) {
+        if (sql.includes('auto_trigger_schedule')) {
+          return { rows: scheduled.map((s) => ({ principal_id: s.principal_id, value: s.expr })) };
+        }
+        return { rows: [{ principal_id: PRINCIPAL }] };
+      }
+      if (sql.includes('FROM rooms')) {
+        return { rows: [{ id: 7, room_url: 'https://live.kuaishou.com/u/p1', polling_enabled: false }] };
+      }
+      if (sql.includes('FROM recording_sessions')) return { rows: [session] };
+      if (sql.includes('FROM replay_records')) return { rows: [] };
+      return { rows: [] };
+    });
+
+    let releaseSessionSync;
+    ReplayService.syncRecords.mockImplementation(async (args) => {
+      if (args.principal_id === PRINCIPAL) {
+        await new Promise((resolve) => {
+          releaseSessionSync = resolve;
+        });
+        return { created: 0, updated: 0 };
+      }
+      return { created: 1, updated: 0 };
+    });
+
+    ReplayAutoTrigger.scanSessionsInBackground();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    ReplayAutoTrigger.scheduledTick();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+
+    const scheduledSyncs = ReplayService.syncRecords.mock.calls.filter((call) => call[0].principal_id === 'jvhao');
+    expect(scheduledSyncs.length).toBeGreaterThanOrEqual(1);
+
+    releaseSessionSync();
+    await new Promise((resolve) => setTimeout(resolve, 20));
   });
 
   test('parsePositiveInt 非法值回退默认', () => {
@@ -369,6 +436,7 @@ describe('ReplayAutoTrigger 定时拉取（cron 模式）', () => {
     jest.clearAllMocks();
     ReplayAutoTrigger._internals.resetRunning();
     ReplayAutoTrigger._internals.resetCache();
+    ReplayAutoTrigger._internals.resetScanRound();
     ReplayService.extractPrincipalId.mockImplementation((url) =>
       /live\.kuaishou\.com/.test(String(url || '')) ? PRINCIPAL : null
     );
@@ -413,6 +481,30 @@ describe('ReplayAutoTrigger 定时拉取（cron 模式）', () => {
     expect(parseCronField('5,10,20', 0, 59).has(10)).toBe(true);
   });
 
+  test('parseCronField 拒绝多斜杠/多连字符等非法输入', () => {
+    const { parseCronField } = ReplayAutoTrigger._internals;
+    expect(parseCronField('*/2/3', 0, 59)).toBeNull();
+    expect(parseCronField('1-2-3', 0, 59)).toBeNull();
+  });
+
+  test('定时模式逐个判定所有配置了 cron 的主播，不被 MAX 截断', async () => {
+    mockSettings();
+    const scheduled = ['a', 'b', 'c', 'd'].map((principal_id) => ({ principal_id, expr: '30 6 * * *' }));
+    pool.query.mockImplementation(async (sql) => {
+      if (sql.includes('FROM replay_settings')) {
+        return { rows: scheduled.map((s) => ({ principal_id: s.principal_id, value: s.expr })) };
+      }
+      if (sql.includes('FROM rooms')) return { rows: [] };
+      return { rows: [] };
+    });
+
+    const result = await ReplayAutoTrigger.scan({ ignoreInterval: true, now: new Date(2026, 0, 5, 6, 30, 0, 0) });
+
+    expect(result.scheduled).toHaveLength(4);
+    expect(result.scheduled.every((item) => item.mode === 'scheduled')).toBe(true);
+    expect(ReplayService.syncRecords).toHaveBeenCalledTimes(4);
+  });
+
   test('cron 命中：同步 + 按主播 max_count_per_run 入队，无需录制会话', async () => {
     mockSettings();
     mockScheduledDb();
@@ -420,7 +512,12 @@ describe('ReplayAutoTrigger 定时拉取（cron 模式）', () => {
     const result = await ReplayAutoTrigger.scan({ ignoreInterval: true, now: new Date(2026, 0, 5, 6, 30, 0, 0) });
 
     expect(ReplayService.syncRecords).toHaveBeenCalledWith({ principal_id: 'jvhao', count: 3 });
-    expect(replayQueue.enqueuePrincipal).toHaveBeenCalledWith({ principalId: 'jvhao', count: 3, skipCompleted: true });
+    expect(replayQueue.enqueuePrincipal).toHaveBeenCalledWith({
+      principalId: 'jvhao',
+      count: 3,
+      skipCompleted: true,
+      allowedStatuses: ['pending', 'extracted', 'downloaded', 'cut', 'fixed', 'upload_started'],
+    });
     expect(result.scheduled[0]).toMatchObject({ principal_id: 'jvhao', mode: 'scheduled', enqueued: 2 });
   });
 

@@ -1564,7 +1564,7 @@ LLM API Key 只走环境变量 `AI_ANALYSIS_API_KEY`（不入库、不进前端�
 
 ### POST /api/replay/auto-trigger/scan
 
-手动扫一轮「下播自动拉取回放」（v1.15.0）。跳过扫描周期取号（`replay_auto_trigger_scan_interval_seconds`），但仍受全局总开关 `replay_auto_trigger_enabled` 约束——总开关关闭时返回 `{"skipped":"disabled"}`，这是不发版一键停机的入口。响应逐个主播给出判定原因（`no_room` / `live` / `no_session` / `sync_error` / `nothing_to_do` / 入队计数），便于定位是哪一环没命中。
+手动扫一轮「回放自动触发」（v1.15.0，会话模式 + 定时模式都会判定）。跳过会话模式的扫描周期取号（`replay_auto_trigger_scan_interval_seconds`），但仍受全局总开关 `replay_auto_trigger_enabled` 约束——总开关关闭时返回 `{"skipped":"disabled"}`，这是不发版一键停机的入口。响应逐个主播给出判定原因（会话模式：`no_room` / `live` / `no_session` / `sync_error` / `nothing_to_do` / 入队计数；定时模式在 `scheduled` 数组里给出 `not_due` / `already_ran` / `live` / `sync_error` / 入队计数），便于定位是哪一环没命中。
 
 **响应示例：**
 
