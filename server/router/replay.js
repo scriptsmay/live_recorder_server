@@ -3,6 +3,7 @@ const pool = require('../db/index');
 const ReplayService = require('../services/ReplayService');
 const SeasonService = require('../services/SeasonService');
 const ReplayUploadService = require('../lib/core/replay/ReplayUploadService');
+const ReplayAutoTrigger = require('../lib/core/replay/ReplayAutoTrigger');
 const replayQueue = require('../lib/core/ReplayProcessQueue');
 
 const router = express.Router();
@@ -50,6 +51,23 @@ router.post('/replay/records/sync', async (req, res) => {
   } catch (err) {
     console.error('[replay] 回放同步失败:', err);
     res.status(400).json({ status: 'Error', message: err.message || '同步失败' });
+  }
+});
+
+/**
+ * 手动扫一轮「回放自动触发」（v1.15.0）。
+ *
+ * 跳过扫描周期取号（`replay_auto_trigger_scan_interval_seconds`），但仍受全局总开关
+ * `replay_auto_trigger_enabled` 约束：总开关关闭时返回 `{ skipped: 'disabled' }`，
+ * 用于不发版一键停机。返回体逐个主播给出判定原因，便于联调时定位是哪一环没命中。
+ */
+router.post('/replay/auto-trigger/scan', async (req, res) => {
+  try {
+    const data = await ReplayAutoTrigger.scan({ ignoreInterval: true });
+    res.json({ status: 'ok', data });
+  } catch (err) {
+    console.error('[replay] 回放自动触发扫描失败:', err);
+    res.status(500).json({ status: 'Error', message: err.message || '扫描失败' });
   }
 });
 

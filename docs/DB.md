@@ -346,6 +346,11 @@ KV 结构的全局配置表。
 | `replay_cron_expr`                | `0 3 * * *`           | 回放定时任务表达式                                                                                                                             |
 | `replay_auto_upload`              | `false`               | 回放处理完成后是否自动投稿                                                                                                                     |
 | `replay_max_count_per_run`        | `1`                   | 单次主播回放批处理默认数量                                                                                                                     |
+| `replay_auto_trigger_enabled`     | `false`               | v1.15.0 回放自动触发全局总开关，**强制覆盖**所有主播的 `replay_settings.auto_trigger`（一键停机用）                                            |
+| `replay_auto_trigger_scan_interval_seconds` | `1800`     | 回放自动触发扫描周期（秒）；默认 30 分钟，取号走 Redis `SET NX`，故意放长以压低快手接口与看门狗开销                                             |
+| `replay_auto_trigger_sync_count`  | `3`                   | 每轮向快手拉取的回放条数；一场直播生成两条回放的场次生产实测占 13%，故默认 3 而非 1                                                            |
+| `replay_auto_trigger_lookback_hours` | `12`                                 | 只处理 `ended_at` 落在最近 N 小时内的已结束会话                                                                                                |
+| `replay_auto_trigger_delay_seconds` | `300`                                 | 会话结束后的触发延迟（秒），给快手生成回放留时间                                                                                              |
 | `file_cleanup_enabled`            | `false`               | 是否启用文件自动清理                                                                                                                           |
 | `file_cleanup_empty_dirs_enabled` | `false`               | 是否启用录制和回放目录空目录自动清理                                                                                                           |
 | `file_cleanup_retention_days`     | `30`                  | 文件清理保留天数                                                                                                                               |

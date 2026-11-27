@@ -11,6 +11,7 @@ const { parseSegmentStartFromFilename } = require('../utils/tool');
 const transcodeQueue = require('./TranscodeQueue');
 const hlsGenerator = require('./hls-generator');
 const analysisService = require('../../services/DanmakuAnalysisService');
+const ReplayAutoTrigger = require('./replay/ReplayAutoTrigger');
 
 const { createModuleLogger } = require('./logger');
 const liveProcesses = require('../utils/live-processes');
@@ -787,7 +788,8 @@ async function runFileScan() {
  * 8. 执行自动 HLS 生成。
  * 9. 扫描待自动投稿的文件。
  * 10. 扫描待 AI 弹幕分析的快手已完成会话（只入队，不等待）。
- * 11. 设置定时器以指定的间隔再次执行本函数。
+ * 11. 触发回放自动拉取（只取号，不等待；内部按配置自我限频）。
+ * 12. 设置定时器以指定的间隔再次执行本函数。
  *
  * @returns {Promise<void>} 无返回值，错误会在内部捕获并打印日志
  */
@@ -808,6 +810,9 @@ async function runWatchdog() {
     await checkSessionHLS();
     await UploadService.scanPendingAutoUpload();
     await checkSessionAnalysis();
+    // v1.15.0 回放自动触发：只取号不等待（内部按 replay_auto_trigger_scan_interval_seconds
+    // 自我限频，默认 30 分钟一轮），syncRecords 是外网 HTTP，绝不能 await
+    ReplayAutoTrigger.scanInBackground();
   } catch (err) {
     log.error('[看门狗] 异常:', err.message);
   } finally {

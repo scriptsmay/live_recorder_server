@@ -905,6 +905,31 @@ pending → extracted → downloaded → cut → fixed → uploaded → complete
 
 浏览器方案复用直播轮询的 `REMOTE_BROWSER_WS_ENDPOINT` 配置。
 
+### 下播自动拉取回放（v1.15.0）
+
+`server/lib/core/replay/ReplayAutoTrigger.js` 把「主播下播 → 拉取回放 → 入队流水线」收回本进程，不再依赖外部 hermes / save-huya-play 触发链路。
+
+```text
+看门狗每 30s 调 ReplayAutoTrigger.scanInBackground()   ← fire-and-forget，绝不 await
+  └── Redis SET NX 取号（默认 1800s 一轮）
+        └── replay_settings(key='auto_trigger', value='true') 的主播
+              ├─ 无存活快手房间 / 仍在直播 → 跳过
+              ├─ 近 12h 已结束会话（status=completed，ended_at ≤ now-300s）
+              ├─ ReplayService.syncRecords({ count: 3 })
+              ├─ 按会话时间窗查 replay_records（started_at-15min ~ ended_at+60min，
+              │   上界取下一场会话 started_at）
+              └─ 窗口内未完成记录逐条 enqueue({ action: 'all' })
+```
+
+刻意简化的两处（均经用户拍板）：
+
+- **粒度是主播而不是房间**：回放数据按 `replay_records.principal_id` 存放，principal 由 `extractPrincipalId(room_url)` 从 `live.kuaishou.com/u/{principalId}` 提取，同一主播多房间合并到同一 principal，房间粒度只能退化成 OR 聚合。
+- **扫描周期放长（默认 30 分钟）且不设退避状态机**：回放下载没有紧急时间窗，长周期把快手接口调用压到最低；「本场回放有没有生成」由窗口查询是否为空判断、「处理过没有」由 `replay_records.status` 判断，重复扫描天然幂等，因此原计划的 `pending/done/given_up` 状态键与 5/10/20/30 分钟退避全部不需要。
+
+自动入队的状态白名单：`pending` / `extracted` / `downloaded` / `cut` / `fixed` / `upload_started`。`failed` 与 `cancelled` 刻意排除——队列任务结束时会释放 `replay:queued:record:{id}`，把它们纳入自动重试会让永久性失败（如 m3u8 过期）每轮重拉一遍；失败记录仍可在回放工具箱手动重试。
+
+扫描前提：全局 `replay_auto_trigger_enabled=true` 且 `replay_enabled` 不为 `false`；Redis 不可用时 fail-closed 跳过本轮（不取号、不打快手接口）。
+
 ### 关键设计
 
 - **数据隔离**：`replay_records` / `replay_settings` / `replay_upload_records` 三张独立表，与录制模块仅共享 `upload_templates`

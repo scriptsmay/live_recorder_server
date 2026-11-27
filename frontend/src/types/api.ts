@@ -327,6 +327,8 @@ export interface ReplaySettings {
   principal_name: string
   upload_template_id: string
   auto_upload: string
+  // v1.15.0：主播下播后自动同步回放并入队
+  auto_trigger?: string
   max_count_per_run: string
 }
 

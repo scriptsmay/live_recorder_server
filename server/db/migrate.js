@@ -553,6 +553,14 @@ async function runMigration() {
       ['replay_cron_expr', '0 3 * * *'],
       ['replay_auto_upload', 'false'],
       ['replay_max_count_per_run', '1'],
+      // v1.15.0 回放自动触发：全局总开关强制覆盖所有主播的 replay_settings.auto_trigger。
+      // 扫描周期故意放长（默认 30 分钟）——回放下载没有紧急时间窗，长周期把快手接口
+      // 调用与看门狗开销压到最低，因此不需要退避重试；手动触发另有接口可随时扫一轮。
+      ['replay_auto_trigger_enabled', 'false'],
+      ['replay_auto_trigger_scan_interval_seconds', '1800'],
+      ['replay_auto_trigger_sync_count', '3'],
+      ['replay_auto_trigger_lookback_hours', '12'],
+      ['replay_auto_trigger_delay_seconds', '300'],
       ['file_cleanup_enabled', 'false'],
       ['file_cleanup_empty_dirs_enabled', 'false'],
       ['file_cleanup_retention_days', '30'],

@@ -1562,6 +1562,21 @@ LLM API Key 只走环境变量 `AI_ANALYSIS_API_KEY`（不入库、不进前端�
 | `count`        | number  | 否   | 拉取条数，默认 1         |
 | `dry_run`      | boolean | 否   | 只验证参数，不写入数据库 |
 
+### POST /api/replay/auto-trigger/scan
+
+手动扫一轮「下播自动拉取回放」（v1.15.0）。跳过扫描周期取号（`replay_auto_trigger_scan_interval_seconds`），但仍受全局总开关 `replay_auto_trigger_enabled` 约束——总开关关闭时返回 `{"skipped":"disabled"}`，这是不发版一键停机的入口。响应逐个主播给出判定原因（`no_room` / `live` / `no_session` / `sync_error` / `nothing_to_do` / 入队计数），便于定位是哪一环没命中。
+
+**响应示例：**
+
+```json
+{
+  "status": "ok",
+  "data": {
+    "principals": [{ "principal_id": "3xhpa8nk4a7xdg6", "enqueued": 1, "skipped": 0, "sessions": 1 }]
+  }
+}
+```
+
 ### POST /api/replay/records/mark-completed
 
 手动将一批回放记录标记为已完成。
@@ -1669,7 +1684,9 @@ curl http://127.0.0.1:1123/api/replay/principals/kuaishou_123/uploads?page=1&pag
 
 ### PUT /api/replay/principals/:principalId/settings
 
-更新主播级配置。允许字段：`upload_template_id`、`auto_upload`、`auto_backup`、`max_count_per_run`。
+更新主播级配置。允许字段：`principal_name`、`upload_template_id`、`auto_upload`、`auto_trigger`、`max_count_per_run`。
+
+`auto_trigger`（v1.15.0）：该主播下播后是否自动同步快手回放并入队，默认 `false`。粒度为**主播**而非房间——回放数据按 `principal_id` 存放，同一主播多房间合并到同一个 principal。生效还要求全局总开关 `replay_auto_trigger_enabled=true`（总开关强制覆盖所有主播）。
 
 ---
 

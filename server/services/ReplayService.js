@@ -343,6 +343,8 @@ class ReplayService {
       principal_name: '',
       upload_template_id: '',
       auto_upload: await DataService.getSetting('replay_auto_upload', 'false'),
+      // v1.15.0：主播下播后自动同步回放并入队（默认关闭，按主播灰度）
+      auto_trigger: 'false',
       max_count_per_run: await DataService.getSetting('replay_max_count_per_run', '1'),
     };
     const result = await pool.query('SELECT key, value FROM replay_settings WHERE principal_id = $1', [principalId]);
@@ -354,7 +356,13 @@ class ReplayService {
   }
 
   static async updateSettings(principalId, updates) {
-    const allowed = new Set(['principal_name', 'upload_template_id', 'auto_upload', 'max_count_per_run']);
+    const allowed = new Set([
+      'principal_name',
+      'upload_template_id',
+      'auto_upload',
+      'auto_trigger',
+      'max_count_per_run',
+    ]);
     const entries = Object.entries(updates || {}).filter(([key]) => allowed.has(key));
     const rows = [];
     for (const [key, value] of entries) {

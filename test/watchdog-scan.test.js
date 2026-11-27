@@ -34,7 +34,10 @@ describe('watchdog scan boundary logs', () => {
     await runWatchdog();
 
     expect(createModuleLogger).toHaveBeenCalledWith('watchdog');
-    const logger = createModuleLogger.mock.results[0].value;
+    // v1.15.0：watchdog 顶部新增了 ReplayAutoTrigger，它也会建一个模块 logger，
+    // 因此不能再用 mock.results[0]，必须按模块名取对应的 logger
+    const watchdogLoggerIndex = createModuleLogger.mock.calls.findIndex((c) => c[0] === 'watchdog');
+    const logger = createModuleLogger.mock.results[watchdogLoggerIndex].value;
     const infoCalls = logger.info.mock.calls.map((c) => c[0]);
 
     expect(infoCalls.some((m) => m.includes('扫描开始'))).toBe(true);

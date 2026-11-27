@@ -16,6 +16,7 @@ const settingsDraft = ref<ReplaySettings>({
   principal_name: '',
   upload_template_id: '',
   auto_upload: 'false',
+  auto_trigger: 'false',
   max_count_per_run: '1',
 })
 const templates = ref<UploadTemplate[]>([])
@@ -97,6 +98,22 @@ async function handleSave() {
             class="w-4 h-4 accent-brand-600"
           />
         </label>
+        <div class="flex items-start justify-between gap-3 text-sm text-gray-700">
+          <div>
+            <span>下播自动拉取回放</span>
+            <p class="mt-0.5 text-xs text-gray-400">
+              该主播下播后自动同步快手回放并加入处理流水线，无需手动点「批量全流程」。默认每 30
+              分钟扫描一轮； 后台总开关关闭时此项不生效。
+            </p>
+          </div>
+          <input
+            v-model="settingsDraft.auto_trigger"
+            true-value="true"
+            false-value="false"
+            type="checkbox"
+            class="mt-0.5 w-4 h-4 shrink-0 accent-brand-600"
+          />
+        </div>
         <button
           class="w-full px-3 py-1.5 text-sm font-medium rounded-lg bg-brand-600 text-white hover:bg-brand-700 disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
           :disabled="store.busy"
