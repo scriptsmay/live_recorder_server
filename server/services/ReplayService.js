@@ -345,6 +345,8 @@ class ReplayService {
       auto_upload: await DataService.getSetting('replay_auto_upload', 'false'),
       // v1.15.0：主播下播后自动同步回放并入队（默认关闭，按主播灰度）
       auto_trigger: 'false',
+      // v1.15.0：定时拉取回放（cron 五字段，空 = 不启用），面向不录制直播的主播
+      auto_trigger_schedule: '',
       max_count_per_run: await DataService.getSetting('replay_max_count_per_run', '1'),
     };
     const result = await pool.query('SELECT key, value FROM replay_settings WHERE principal_id = $1', [principalId]);
@@ -361,6 +363,7 @@ class ReplayService {
       'upload_template_id',
       'auto_upload',
       'auto_trigger',
+      'auto_trigger_schedule',
       'max_count_per_run',
     ]);
     const entries = Object.entries(updates || {}).filter(([key]) => allowed.has(key));

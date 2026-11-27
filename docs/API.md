@@ -1684,9 +1684,10 @@ curl http://127.0.0.1:1123/api/replay/principals/kuaishou_123/uploads?page=1&pag
 
 ### PUT /api/replay/principals/:principalId/settings
 
-更新主播级配置。允许字段：`principal_name`、`upload_template_id`、`auto_upload`、`auto_trigger`、`max_count_per_run`。
+更新主播级配置。允许字段：`principal_name`、`upload_template_id`、`auto_upload`、`auto_trigger`、`auto_trigger_schedule`、`max_count_per_run`。
 
-`auto_trigger`（v1.15.0）：该主播下播后是否自动同步快手回放并入队，默认 `false`。粒度为**主播**而非房间——回放数据按 `principal_id` 存放，同一主播多房间合并到同一个 principal。生效还要求全局总开关 `replay_auto_trigger_enabled=true`（总开关强制覆盖所有主播）。
+- `auto_trigger`（v1.15.0）：该主播**下播后**是否自动同步快手回放并入队，默认 `false`。粒度为**主播**而非房间——回放数据按 `principal_id` 存放，同一主播多房间合并到同一个 principal。生效还要求全局总开关 `replay_auto_trigger_enabled=true`（总开关强制覆盖所有主播）。
+- `auto_trigger_schedule`（v1.15.0）：定时拉取回放的 cron 五字段（分 时 日 月 周，按服务器时区，支持 `*` / `n` / `a-b` / `*/n` / 列表），空 = 不启用。到点同步最近 `max_count_per_run` 条并把未完成的入队，**不需要录制直播**——面向只想要回放一条龙的主播。可与 `auto_trigger` 同时开启（下播触发 + 定时兜底）。
 
 ---
 

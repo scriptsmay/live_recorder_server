@@ -329,6 +329,8 @@ export interface ReplaySettings {
   auto_upload: string
   // v1.15.0：主播下播后自动同步回放并入队
   auto_trigger?: string
+  // v1.15.0：定时拉取回放（cron 五字段，空 = 不启用），面向不录制直播的主播
+  auto_trigger_schedule?: string
   max_count_per_run: string
 }
 

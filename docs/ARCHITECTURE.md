@@ -907,7 +907,10 @@ pending → extracted → downloaded → cut → fixed → uploaded → complete
 
 ### 下播自动拉取回放（v1.15.0）
 
-`server/lib/core/replay/ReplayAutoTrigger.js` 把「主播下播 → 拉取回放 → 入队流水线」收回本进程，不再依赖外部 hermes / save-huya-play 触发链路。
+`server/lib/core/replay/ReplayAutoTrigger.js` 把「主播下播 → 拉取回放 → 入队流水线」收回本进程，不再依赖外部 hermes / save-huya-play 触发链路。模块内置两条互不干扰的触发路径：
+
+- **下播触发（会话模式）**：`replay_settings.auto_trigger='true'`。按录制会话 `ended_at` 划时间窗，下播后拉本场回放；面向边录边拉的主播（如无言）。
+- **定时拉取（cron 模式）**：`replay_settings.auto_trigger_schedule` 配 cron（如 `30 6 * * *`）。到点 `syncRecords(count)` + `enqueuePrincipal(count, skipCompleted)`，把最近 `max_count_per_run` 条未完成的入队；**不需要录制会话**，面向只想要回放一条龙、从不录直播的主播（如句号）。cron 按服务器时区（`TZ=Asia/Shanghai`）分钟粒度判定，同分钟靠 `replay:auto-trigger:scheduled:{principal}:{分钟}` 的 `SET NX` 去重，因此不会被下播模式的 30 分钟扫描周期挡住。
 
 ```text
 看门狗每 30s 调 ReplayAutoTrigger.scanInBackground()   ← fire-and-forget，绝不 await

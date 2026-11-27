@@ -17,6 +17,7 @@ const settingsDraft = ref<ReplaySettings>({
   upload_template_id: '',
   auto_upload: 'false',
   auto_trigger: 'false',
+  auto_trigger_schedule: '',
   max_count_per_run: '1',
 })
 const templates = ref<UploadTemplate[]>([])
@@ -114,6 +115,20 @@ async function handleSave() {
             class="mt-0.5 w-4 h-4 shrink-0 accent-brand-600"
           />
         </div>
+        <label class="block">
+          <span class="text-xs text-gray-500">定时拉取回放（cron，留空不启用）</span>
+          <input
+            v-model.trim="settingsDraft.auto_trigger_schedule"
+            type="text"
+            placeholder="30 6 * * *（每天 06:30 拉一次）"
+            class="mt-1 w-full px-3 py-1.5 text-sm border border-gray-300 rounded-lg focus:ring-2 focus:ring-brand-500 focus:border-brand-500 outline-none font-mono"
+          />
+          <span class="mt-1 block text-xs text-gray-400">
+            五字段 cron（分 时 日 月
+            周），按服务器时区判定。到点同步最近「单次最大处理数」条回放并把未完成的入队，
+            <b>不需要录制直播</b>——面向只想要回放一条龙的主播。与上面的下播自动拉取可同时开启。
+          </span>
+        </label>
         <button
           class="w-full px-3 py-1.5 text-sm font-medium rounded-lg bg-brand-600 text-white hover:bg-brand-700 disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
           :disabled="store.busy"

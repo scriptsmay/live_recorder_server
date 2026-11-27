@@ -3,9 +3,23 @@
 /**
  * 回放自动触发（v1.15.0）
  *
- * 主播下播后自动：同步快手回放列表 → 把「本场时间窗内尚未完成」的回放逐条入队，
+ * 两条独立的触发模式，都同步快手回放列表并把未完成的回放入队，
  * 交给既有 ReplayProcessQueue 执行 extract → download → cut → upload。
- * 触发判定全部发生在 K-Recorder 进程内，不依赖 hermes / save-huya-play / webhook。
+ * 判定全部发生在 K-Recorder 进程内，不依赖 hermes / save-huya-play / webhook。
+ *
+ * **A. 下播触发（会话模式）**：`replay_settings(key='auto_trigger')` = 'true'。
+ *    依据录制会话的 ended_at 划本场时间窗，窗口内没有回放就等下一轮。
+ *    适用于「边录直播、下播后拉回放」的主播（如无言）。
+ *
+ * **B. 定时拉取（cron 模式）**：`replay_settings(key='auto_trigger_schedule')` = cron 表达式。
+ *    不做任何录制/会话判定，到点 `syncRecords(count)` + `enqueuePrincipal(count, skipCompleted)`，
+ *    把最近 count 条里未完成的入队。适用于**不录制直播**、只想要回放一条龙的主播（如句号）——
+ *    这类主播没有 recording_sessions，模式 A 永远判定不出东西。
+ *    模式 B 每拍都判（cron 是分钟级，不能被 30 分钟取号挡住），靠
+ *    `replay:auto-trigger:scheduled:{principal}:{分钟}` 自己保证一分钟只跑一次。
+ *
+ * 两个开关可以同时开：模式 B 到点兜底，模式 A 仍是下播即触发那条更快的路。
+ * 全局 `replay_auto_trigger_enabled=false` 同时强制关闭两种模式（一键停机）。
  *
  * 相对 early plan（plans/v1-15-0-auto-replay-trigger-plan.md）的两处刻意简化，均由用户拍板：
  *
@@ -40,6 +54,22 @@ const FAIL_NOTIFY_KEY_PREFIX = 'replay:auto-trigger:fail-notify:';
 const FAIL_NOTIFY_TTL_SECONDS = 6 * 60 * 60;
 const LIVE_STATUS_KEY_PREFIX = 'polling:live_status:';
 const LIVE_STATUS_FRESH_MS = 3 * 60 * 1000;
+const SCHEDULED_LOCK_PREFIX = 'replay:auto-trigger:scheduled:';
+const SCHEDULED_PRINCIPALS_CACHE_MS = 60 * 1000;
+
+/**
+ * cron 五字段各段的取值范围（分 时 日 月 周）。
+ * 周取 0-7，7 与 0 都代表周日（见 cronMatches）。
+ */
+const CRON_FIELD_RANGES = [
+  [0, 59],
+  [0, 23],
+  [1, 31],
+  [1, 12],
+  [0, 7],
+];
+
+let scheduledPrincipalsCache = { at: 0, rows: [] };
 
 /**
  * 自动入队的状态白名单：只补「尚未开始」与「流水线中断」的记录。
@@ -77,6 +107,94 @@ async function readConfig() {
     lookbackHours: parsePositiveInt(lookbackHours, 12),
     delaySeconds: parsePositiveInt(delaySeconds, 300),
   };
+}
+
+/**
+ * 解析 cron 单段（支持 `*` / `n` / `a-b` / `*\/n` / `a-b/n` / 逗号列表）。
+ * 任一非法值返回 null，调用方按「表达式无效 → 不触发」处理。
+ */
+function parseCronField(field, min, max) {
+  const values = new Set();
+  for (const part of String(field).split(',')) {
+    if (!part) return null;
+    const [rangePart, stepPart] = part.split('/');
+    const step = stepPart === undefined ? 1 : parseInt(stepPart, 10);
+    if (!Number.isFinite(step) || step <= 0) return null;
+
+    let start;
+    let end;
+    if (rangePart === '*') {
+      start = min;
+      end = max;
+    } else if (rangePart.includes('-')) {
+      const [from, to] = rangePart.split('-').map((v) => parseInt(v, 10));
+      start = from;
+      end = to;
+    } else {
+      start = parseInt(rangePart, 10);
+      end = start;
+    }
+    if (!Number.isFinite(start) || !Number.isFinite(end)) return null;
+    if (start < min || end > max || start > end) return null;
+    for (let value = start; value <= end; value += step) values.add(value);
+  }
+  return values.size ? values : null;
+}
+
+/**
+ * cron 表达式是否命中给定时刻（分钟粒度，按服务器本地时区，容器 TZ=Asia/Shanghai）。
+ *
+ * 刻意只支持标准五字段，且「日」与「周」取 **AND** 语义（vixie cron 是 OR）：
+ * 本功能只用来表达「每天/每周几点」，AND 更符合直觉，也不易误配成高频触发。
+ */
+function cronMatches(expr, date = new Date()) {
+  const parts = String(expr || '')
+    .trim()
+    .split(/\s+/)
+    .filter(Boolean);
+  if (parts.length !== 5) return false;
+
+  const sets = parts.map((part, index) =>
+    parseCronField(part, CRON_FIELD_RANGES[index][0], CRON_FIELD_RANGES[index][1])
+  );
+  if (sets.some((set) => !set)) return false;
+
+  const dowSet = sets[4];
+  const dow = date.getDay();
+  const dowMatched = dowSet.has(dow) || (dow === 0 && dowSet.has(7));
+
+  return (
+    sets[0].has(date.getMinutes()) &&
+    sets[1].has(date.getHours()) &&
+    sets[2].has(date.getDate()) &&
+    sets[3].has(date.getMonth() + 1) &&
+    dowMatched
+  );
+}
+
+function minuteStamp(date) {
+  const pad = (n) => String(n).padStart(2, '0');
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}`;
+}
+
+/**
+ * 配了定时拉取（`auto_trigger_schedule` 非空）的主播。
+ *
+ * 看门狗每 30s 一拍，而 cron 判定是分钟级，这里加 60s 进程内缓存避免每拍都查库；
+ * 配置改动最多 1 分钟内生效。
+ */
+async function listScheduledPrincipals(now = Date.now()) {
+  if (now - scheduledPrincipalsCache.at < SCHEDULED_PRINCIPALS_CACHE_MS) return scheduledPrincipalsCache.rows;
+  const result = await pool.query(
+    `SELECT principal_id, value FROM replay_settings
+     WHERE key = 'auto_trigger_schedule' AND principal_id <> '' AND value <> ''
+     ORDER BY principal_id ASC`
+  );
+  const rows = result.rows
+    .map((row) => ({ principal_id: row.principal_id, expr: row.value }))
+    .filter((row) => row.principal_id);
+  scheduledPrincipalsCache = { at: now, rows };
+  return rows;
 }
 
 /** 开启了 auto_trigger 的主播（replay_settings 只有真正保存过的行，天然很小） */
@@ -257,31 +375,113 @@ async function processPrincipal(principalId, config) {
 }
 
 /**
+ * 定时拉取模式：不做任何录制/会话判定，纯「对账」。
+ *
+ * 面向不录制直播的主播（例如只想要回放一条龙）：到点后
+ * `syncRecords(count)` 拉最新回放列表 → `enqueuePrincipal(count, skipCompleted)`
+ * 把最近 count 条里未完成的逐条入队。判定不需要 `recording_sessions`，也不需要房间行，
+ * 只要该主播在 `replay_settings` 里配了 `auto_trigger_schedule`。
+ *
+ * 条数取该主播的 `max_count_per_run`（回放配置页「单次最大处理数」），
+ * 没配则回落到全局 `replay_auto_trigger_sync_count`。
+ */
+async function runScheduledPrincipal(principalId, cronExpr, config, now = new Date()) {
+  if (!cronMatches(cronExpr, now)) return { principal_id: principalId, skipped: 'not_due' };
+
+  // 同一分钟内只跑一次：看门狗 30s 一拍，cron 命中会连续命中两拍
+  const lockKey = `${SCHEDULED_LOCK_PREFIX}${principalId}:${minuteStamp(now)}`;
+  const acquired = await redis.set(lockKey, '1', { NX: true, EX: 3600 }).catch(() => null);
+  if (!acquired) return { principal_id: principalId, skipped: 'already_ran' };
+
+  // 有房间且确定在播时跳过：直播中的回放尚未生成，此时拉列表只会白打一次接口
+  const rooms = await listPrincipalRooms(principalId);
+  if (rooms.length && (await isPrincipalLive(rooms))) {
+    log.info(`[回放自动触发] principal=${principalId} 定时拉取命中但仍在直播，本轮跳过`);
+    return { principal_id: principalId, skipped: 'live', mode: 'scheduled' };
+  }
+
+  let count = config.syncCount;
+  try {
+    const settings = await ReplayService.getSettings(principalId);
+    count = parsePositiveInt(settings?.max_count_per_run, config.syncCount);
+  } catch (err) {
+    log.debug(`[回放自动触发] principal=${principalId} 读取主播配置失败，使用全局条数: ${err.message}`);
+  }
+  count = Math.min(count, 50);
+
+  try {
+    const sync = await ReplayService.syncRecords({ principal_id: principalId, count });
+    log.info(
+      `[回放自动触发] principal=${principalId} 定时拉取同步完成 created=${sync.created} updated=${sync.updated} count=${count}`
+    );
+  } catch (err) {
+    log.warn(`[回放自动触发] principal=${principalId} 定时拉取同步失败: ${err.message}`);
+    await notifySyncFailureOnce(principalId, err.message);
+    return { principal_id: principalId, skipped: 'sync_error', mode: 'scheduled', error: err.message };
+  }
+
+  const replayQueue = require('../ReplayProcessQueue');
+  try {
+    const result = await replayQueue.enqueuePrincipal({ principalId, count, skipCompleted: true });
+    log.info(
+      `[回放自动触发] principal=${principalId} cron='${cronExpr}' count=${count} enqueued=${result.enqueued} skipped=${result.skipped}`
+    );
+    return { principal_id: principalId, mode: 'scheduled', enqueued: result.enqueued, skipped: result.skipped };
+  } catch (err) {
+    log.warn(`[回放自动触发] principal=${principalId} 定时拉取入队失败: ${err.message}`);
+    return { principal_id: principalId, skipped: 'enqueue_error', mode: 'scheduled', error: err.message };
+  }
+}
+
+/**
+ * 定时模式整轮：**不受扫描周期取号限制**——周期锁是 30 分钟粒度，
+ * 若放在锁后面，06:30 的 cron 会因 06:12 取号而整分钟被跳过。每个主播靠
+ * `replay:auto-trigger:scheduled:{principal}:{分钟}` 自己保证一分钟一次。
+ */
+async function runScheduledPass(config, now = new Date()) {
+  const scheduled = await listScheduledPrincipals();
+  if (!scheduled.length) return [];
+  const results = [];
+  for (const item of scheduled.slice(0, MAX_PRINCIPALS_PER_SCAN)) {
+    try {
+      results.push(await runScheduledPrincipal(item.principal_id, item.expr, config, now));
+    } catch (err) {
+      log.error(`[回放自动触发] principal=${item.principal_id} 定时拉取异常: ${err.message}`);
+      results.push({ principal_id: item.principal_id, skipped: 'error', mode: 'scheduled', error: err.message });
+    }
+  }
+  return results;
+}
+
+/**
  * 单轮扫描。`ignoreInterval=true` 供手动触发/联调使用（跳过 Redis 取号，不写扫描锁）。
  *
  * 返回每主播的处理结果，方便 API 手动触发时直接看到判定原因。
  */
-async function scan({ ignoreInterval = false } = {}) {
+async function scan({ ignoreInterval = false, now = new Date() } = {}) {
   const config = await readConfig();
   if (!config.enabled) return { skipped: 'disabled' };
   if (!config.replayEnabled) return { skipped: 'replay_disabled' };
+
+  // 定时模式先跑：分钟级判定不能被 30 分钟粒度取号挡住
+  const scheduled = await runScheduledPass(config, now);
 
   if (!ignoreInterval) {
     // Redis 不可用时 fail-closed：不取号、不扫描，避免每 30 秒的看门狗节拍都去打快手接口
     const acquired = await redis
       .set(SCAN_LOCK_KEY, String(Date.now()), { NX: true, EX: config.scanIntervalSeconds })
       .catch(() => null);
-    if (!acquired) return { skipped: 'not_due' };
+    if (!acquired) return { skipped: 'not_due', scheduled };
   }
 
   const principals = await listAutoTriggerPrincipals();
-  if (!principals.length) return { skipped: 'no_principal', principals: [] };
+  if (!principals.length) return { skipped: 'no_principal', principals: [], scheduled };
 
   const results = [];
   for (const principalId of principals.slice(0, MAX_PRINCIPALS_PER_SCAN)) {
     results.push(await processPrincipal(principalId, config));
   }
-  return { principals: results };
+  return { principals: results, scheduled };
 }
 
 /**
@@ -309,14 +509,22 @@ module.exports = {
     ENQUEUE_STATUSES,
     parsePositiveInt,
     readConfig,
+    parseCronField,
+    cronMatches,
     listAutoTriggerPrincipals,
+    listScheduledPrincipals,
     listPrincipalRooms,
     isPrincipalLive,
     listRecentSessions,
     listWindowRecords,
     processPrincipal,
+    runScheduledPrincipal,
+    runScheduledPass,
     resetRunning: () => {
       running = false;
+    },
+    resetCache: () => {
+      scheduledPrincipalsCache = { at: 0, rows: [] };
     },
   },
 };

@@ -12,9 +12,10 @@ jest.mock('../server/services/DataService', () => ({ getSetting: jest.fn() }));
 jest.mock('../server/services/ReplayService', () => ({
   extractPrincipalId: jest.fn(),
   syncRecords: jest.fn(),
+  getSettings: jest.fn(),
 }));
 jest.mock('../server/lib/core/notify', () => ({ send: jest.fn() }));
-jest.mock('../server/lib/core/ReplayProcessQueue', () => ({ enqueue: jest.fn() }));
+jest.mock('../server/lib/core/ReplayProcessQueue', () => ({ enqueue: jest.fn(), enqueuePrincipal: jest.fn() }));
 jest.mock('../server/lib/core/logger', () => {
   const noop = () => {};
   return { createModuleLogger: () => ({ info: noop, warn: noop, error: noop, debug: noop }) };
@@ -52,12 +53,18 @@ function mockSettings(overrides = {}) {
  */
 function mockDb({
   principals = [PRINCIPAL],
+  scheduled = [],
   rooms = [{ id: 7, room_url: 'https://live.kuaishou.com/u/p1' }],
   sessions,
   records = [],
 } = {}) {
   pool.query.mockImplementation(async (sql) => {
-    if (sql.includes('FROM replay_settings')) return { rows: principals.map((p) => ({ principal_id: p })) };
+    if (sql.includes('FROM replay_settings')) {
+      if (sql.includes('auto_trigger_schedule')) {
+        return { rows: scheduled.map((s) => ({ principal_id: s.principal_id, value: s.expr })) };
+      }
+      return { rows: principals.map((p) => ({ principal_id: p })) };
+    }
     if (sql.includes('FROM rooms')) return { rows: rooms };
     if (sql.includes('FROM recording_sessions')) return { rows: sessions || [] };
     if (sql.includes('FROM replay_records')) return { rows: records };
@@ -76,14 +83,17 @@ describe('ReplayAutoTrigger', () => {
   beforeEach(() => {
     jest.clearAllMocks();
     ReplayAutoTrigger._internals.resetRunning();
+    ReplayAutoTrigger._internals.resetCache();
     ReplayService.extractPrincipalId.mockImplementation((url) =>
       /live\.kuaishou\.com/.test(String(url || '')) ? PRINCIPAL : null
     );
     redis.set.mockResolvedValue('OK');
     redis.get.mockResolvedValue(null);
     ReplayService.syncRecords.mockResolvedValue({ created: 1, updated: 0 });
+    ReplayService.getSettings.mockResolvedValue({ max_count_per_run: '3' });
     notify.send.mockResolvedValue(undefined);
     replayQueue.enqueue.mockResolvedValue({ skipped: false });
+    replayQueue.enqueuePrincipal.mockResolvedValue({ enqueued: 2, skipped: 0 });
   });
 
   afterEach(() => {
@@ -111,20 +121,20 @@ describe('ReplayAutoTrigger', () => {
     expect(ReplayService.syncRecords).not.toHaveBeenCalled();
   });
 
-  test('扫描限频：取号失败则本轮跳过', async () => {
+  test('扫描限频：取号失败则会话模式本轮跳过（定时模式仍独立判过）', async () => {
     mockSettings();
     mockDb();
     redis.set.mockResolvedValue(null);
 
     const result = await ReplayAutoTrigger.scan();
 
-    expect(result).toEqual({ skipped: 'not_due' });
+    expect(result.skipped).toBe('not_due');
     expect(redis.set).toHaveBeenCalledWith(
       'replay:auto-trigger:scan-lock',
       expect.any(String),
       expect.objectContaining({ NX: true, EX: 1800 })
     );
-    expect(pool.query).not.toHaveBeenCalled();
+    expect(ReplayService.syncRecords).not.toHaveBeenCalled();
   });
 
   test('手动触发（ignoreInterval）跳过取号，但仍在限频周期内可直接扫', async () => {
@@ -143,7 +153,8 @@ describe('ReplayAutoTrigger', () => {
 
     const result = await ReplayAutoTrigger.scan({ ignoreInterval: true });
 
-    expect(result).toEqual({ skipped: 'no_principal', principals: [] });
+    expect(result.skipped).toBe('no_principal');
+    expect(result.principals).toEqual([]);
     expect(ReplayService.syncRecords).not.toHaveBeenCalled();
   });
 
@@ -338,7 +349,7 @@ describe('ReplayAutoTrigger', () => {
     await new Promise((resolve) => setImmediate(resolve));
     await new Promise((resolve) => setImmediate(resolve));
 
-    const principalQueries = pool.query.mock.calls.filter((call) => String(call[0]).includes('FROM replay_settings'));
+    const principalQueries = pool.query.mock.calls.filter((call) => String(call[0]).includes("key = 'auto_trigger'"));
     expect(principalQueries.length).toBe(1);
   });
 
@@ -348,5 +359,147 @@ describe('ReplayAutoTrigger', () => {
     expect(parsePositiveInt('0', 1800)).toBe(1800);
     expect(parsePositiveInt('-5', 1800)).toBe(1800);
     expect(parsePositiveInt(undefined, 1800)).toBe(1800);
+  });
+});
+
+describe('ReplayAutoTrigger 定时拉取（cron 模式）', () => {
+  const SCHEDULED = [{ principal_id: 'jvhao', expr: '30 6 * * *' }];
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+    ReplayAutoTrigger._internals.resetRunning();
+    ReplayAutoTrigger._internals.resetCache();
+    ReplayService.extractPrincipalId.mockImplementation((url) =>
+      /live\.kuaishou\.com/.test(String(url || '')) ? PRINCIPAL : null
+    );
+    redis.set.mockResolvedValue('OK');
+    redis.get.mockResolvedValue(null);
+    ReplayService.syncRecords.mockResolvedValue({ created: 1, updated: 0 });
+    ReplayService.getSettings.mockResolvedValue({ max_count_per_run: '3' });
+    notify.send.mockResolvedValue(undefined);
+    replayQueue.enqueue.mockResolvedValue({ skipped: false });
+    replayQueue.enqueuePrincipal.mockResolvedValue({ enqueued: 2, skipped: 0 });
+  });
+
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
+  function mockScheduledDb({ rooms = [] } = {}) {
+    pool.query.mockImplementation(async (sql) => {
+      if (sql.includes('FROM replay_settings')) {
+        return { rows: SCHEDULED.map((s) => ({ principal_id: s.principal_id, value: s.expr })) };
+      }
+      if (sql.includes('FROM rooms')) return { rows: rooms };
+      return { rows: [] };
+    });
+  }
+
+  test('cronMatches：标准五字段与步进/周日语义', () => {
+    const { cronMatches, parseCronField } = ReplayAutoTrigger._internals;
+    const at = (h, m, day = 1, month = 1, year = 2026) => new Date(year, month - 1, day, h, m, 0, 0);
+
+    expect(cronMatches('30 6 * * *', at(6, 30))).toBe(true);
+    expect(cronMatches('30 6 * * *', at(6, 31))).toBe(false);
+    expect(cronMatches('30 6 * * *', at(7, 30))).toBe(false);
+    expect(cronMatches('*/15 * * * *', at(8, 45))).toBe(true);
+    expect(cronMatches('*/15 * * * *', at(8, 46))).toBe(false);
+    expect(cronMatches('0 6 * * 1-5', at(6, 0, 5, 1, 2026))).toBe(true); // 2026-01-05 是周一
+    expect(cronMatches('0 6 * * 1-5', at(6, 0, 10, 1, 2026))).toBe(false); // 2026-01-10 是周六
+    expect(cronMatches('30 6 * * 0', at(6, 30, 4, 1, 2026))).toBe(true); // 2026-01-04 是周日（getDay=0）
+    expect(cronMatches('30 6 * * 7', at(6, 30, 4, 1, 2026))).toBe(true); // 7 与 0 同义
+    expect(cronMatches('bad expr', at(6, 30))).toBe(false);
+    expect(cronMatches('30 6 * * * *', at(6, 30))).toBe(false);
+    expect(parseCronField('5,10,20', 0, 59).has(10)).toBe(true);
+  });
+
+  test('cron 命中：同步 + 按主播 max_count_per_run 入队，无需录制会话', async () => {
+    mockSettings();
+    mockScheduledDb();
+
+    const result = await ReplayAutoTrigger.scan({ ignoreInterval: true, now: new Date(2026, 0, 5, 6, 30, 0, 0) });
+
+    expect(ReplayService.syncRecords).toHaveBeenCalledWith({ principal_id: 'jvhao', count: 3 });
+    expect(replayQueue.enqueuePrincipal).toHaveBeenCalledWith({ principalId: 'jvhao', count: 3, skipCompleted: true });
+    expect(result.scheduled[0]).toMatchObject({ principal_id: 'jvhao', mode: 'scheduled', enqueued: 2 });
+  });
+
+  test('cron 未命中：不取号、不查房间、不打快手接口', async () => {
+    mockSettings();
+    mockScheduledDb();
+
+    const result = await ReplayAutoTrigger.scan({ ignoreInterval: true, now: new Date(2026, 0, 5, 7, 0, 0, 0) });
+
+    expect(result.scheduled[0]).toMatchObject({ skipped: 'not_due' });
+    expect(ReplayService.syncRecords).not.toHaveBeenCalled();
+    expect(replayQueue.enqueuePrincipal).not.toHaveBeenCalled();
+  });
+
+  test('同一分钟第二次触发被去重（分钟锁已存在）', async () => {
+    mockSettings();
+    mockScheduledDb();
+    redis.set.mockResolvedValue(null);
+
+    const result = await ReplayAutoTrigger.scan({ ignoreInterval: true, now: new Date(2026, 0, 5, 6, 30, 0, 0) });
+
+    expect(result.scheduled[0]).toMatchObject({ skipped: 'already_ran' });
+    expect(ReplayService.syncRecords).not.toHaveBeenCalled();
+  });
+
+  test('定时模式不受扫描周期取号影响：周期锁未拿到时照样判 cron', async () => {
+    mockSettings();
+    mockScheduledDb();
+    redis.set.mockImplementation(async (key) =>
+      String(key).startsWith('replay:auto-trigger:scheduled:') ? 'OK' : null
+    );
+
+    const result = await ReplayAutoTrigger.scan({ now: new Date(2026, 0, 5, 6, 30, 0, 0) });
+
+    expect(result.skipped).toBe('not_due');
+    expect(result.scheduled[0]).toMatchObject({ mode: 'scheduled', enqueued: 2 });
+  });
+
+  test('有房间且确定在播：定时拉取本轮跳过', async () => {
+    mockSettings();
+    mockScheduledDb({ rooms: [{ id: 42, room_url: 'https://live.kuaishou.com/u/jvhao', polling_enabled: true }] });
+    ReplayService.extractPrincipalId.mockImplementation(
+      (url) => /live\.kuaishou\.com\/u\/([^/?#]+)/.exec(String(url))?.[1] || null
+    );
+    redis.get.mockResolvedValue(JSON.stringify({ isLive: true, lastPolledAt: new Date().toISOString() }));
+
+    const result = await ReplayAutoTrigger.scan({ ignoreInterval: true, now: new Date(2026, 0, 5, 6, 30, 0, 0) });
+
+    expect(result.scheduled[0]).toMatchObject({ skipped: 'live', mode: 'scheduled' });
+    expect(ReplayService.syncRecords).not.toHaveBeenCalled();
+  });
+
+  test('定时主播配置列表 60s 缓存：短时间重复扫描不重复查库', async () => {
+    mockSettings();
+    mockScheduledDb();
+
+    const now = new Date(2026, 0, 5, 6, 30, 0, 0);
+    await ReplayAutoTrigger.scan({ ignoreInterval: true, now });
+    const replaySettingsQueriesAfterFirst = pool.query.mock.calls.filter((call) =>
+      String(call[0]).includes('auto_trigger_schedule')
+    ).length;
+
+    await ReplayAutoTrigger.scan({ ignoreInterval: true, now: new Date(now.getTime() + 30 * 1000) });
+    const replaySettingsQueriesAfterSecond = pool.query.mock.calls.filter((call) =>
+      String(call[0]).includes('auto_trigger_schedule')
+    ).length;
+
+    expect(replaySettingsQueriesAfterFirst).toBe(1);
+    expect(replaySettingsQueriesAfterSecond).toBe(1); // 命中缓存，不再查库
+  });
+
+  test('同步失败：写失败通知并节流', async () => {
+    mockSettings();
+    mockScheduledDb();
+    ReplayService.syncRecords.mockRejectedValue(new Error('cookie 失效'));
+
+    const result = await ReplayAutoTrigger.scan({ ignoreInterval: true, now: new Date(2026, 0, 5, 6, 30, 0, 0) });
+
+    expect(result.scheduled[0]).toMatchObject({ skipped: 'sync_error', mode: 'scheduled' });
+    expect(notify.send).toHaveBeenCalledTimes(1);
   });
 });
