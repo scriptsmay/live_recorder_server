@@ -99,20 +99,13 @@ async function runMigration() {
       )
     `);
 
-    await client.query(`
-      ALTER TABLE rooms ADD COLUMN IF NOT EXISTS avatar_url VARCHAR(1024) DEFAULT ''
-    `);
-
-    await client.query(`
-      ALTER TABLE rooms ADD COLUMN IF NOT EXISTS extension_danmaku_enabled BOOLEAN DEFAULT FALSE
-    `);
-
-    // v1.14.0 / ADR-021：录制目标与直播场次分离。
-    // 小红书 /livestream/{room_id} 每场开播变化，稳定身份是主播 user_id；
-    // rooms 保存目标（host_user_id）与当前场次（live_room_id/live_url），
-    // 下播后清空场次字段，配置与历史会话继续挂在同一目标下。
+    // avatar_url / extension_danmaku_enabled 已并入上方 CREATE TABLE，host_user_id 等三字段为
+    // v1.14.0 / ADR-021 录制目标与场次分离新增。五列一并 ALTER，仅作老库平滑升级兜底：
+    // 老库 rooms 表已存在，CREATE TABLE IF NOT EXISTS 整体跳过，靠这里 ADD COLUMN IF NOT EXISTS 补齐。
     await client.query(`
       ALTER TABLE rooms
+        ADD COLUMN IF NOT EXISTS avatar_url VARCHAR(1024) DEFAULT '',
+        ADD COLUMN IF NOT EXISTS extension_danmaku_enabled BOOLEAN DEFAULT FALSE,
         ADD COLUMN IF NOT EXISTS host_user_id VARCHAR(64) DEFAULT '',
         ADD COLUMN IF NOT EXISTS live_room_id VARCHAR(64) DEFAULT '',
         ADD COLUMN IF NOT EXISTS live_url VARCHAR(512) DEFAULT ''
@@ -175,15 +168,10 @@ async function runMigration() {
       ALTER TABLE rooms ADD COLUMN IF NOT EXISTS upload_template_id INTEGER REFERENCES upload_templates(id) ON DELETE SET NULL
     `);
 
-    // v1.9.0：投稿模板「使用直播间封面」开关（勾选后投稿优先取会话/回放侧封面，模板固定封面作兜底）
-    await client.query(`
-      ALTER TABLE upload_templates ADD COLUMN IF NOT EXISTS use_room_cover BOOLEAN DEFAULT false
-    `);
-
-    // v1.11.0：投稿后自动加入合集（Season → Section）模板配置
-    // season_title 仅用于展示，归属与有效性以线上接口为准；写操作真正入参是 section_id
+    // 投稿模板后加列：use_room_cover（v1.9.0）+ season_*（v1.11.0），一并 ALTER 作老库兜底
     await client.query(`
       ALTER TABLE upload_templates
+        ADD COLUMN IF NOT EXISTS use_room_cover BOOLEAN DEFAULT false,
         ADD COLUMN IF NOT EXISTS season_id BIGINT,
         ADD COLUMN IF NOT EXISTS season_title VARCHAR(255),
         ADD COLUMN IF NOT EXISTS section_id BIGINT,
@@ -397,8 +385,11 @@ async function runMigration() {
     `);
 
     // HLS 生命周期字段：先以 nullable 方式添加，确保历史 ready 记录能正确回填。
-    await client.query(`ALTER TABLE recording_files ADD COLUMN IF NOT EXISTS hls_status VARCHAR(20)`);
-    await client.query(`ALTER TABLE recording_files ADD COLUMN IF NOT EXISTS hls_deleted_at TIMESTAMP`);
+    await client.query(`
+      ALTER TABLE recording_files
+        ADD COLUMN IF NOT EXISTS hls_status VARCHAR(20),
+        ADD COLUMN IF NOT EXISTS hls_deleted_at TIMESTAMP
+    `);
     await client.query(`
       UPDATE recording_files
       SET hls_status = CASE
