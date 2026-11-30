@@ -30,10 +30,11 @@
 
 新增 `server/lib/utils/secret-crypto.js`，用 Node 内置 `crypto` 的 **AES-256-GCM**：
 
-- **主密钥来源（按优先级）**：① 环境变量 `SECRET_ENCRYPTION_KEY`（64 位十六进制，手动覆盖，面向自带密钥管理的部署方）→ ② 挂载卷文件（生产为 `/vol1/1000/docker/auto_recorder/config/secret-key`，容器路径 `/app/config/secret-key`，通过现有挂载卷持久化）→ ③ 两者都没有时**首次启动自动生成**（`crypto.randomBytes(32).toString('hex')`）并**原子写入挂载卷文件**（0600 权限），后续启动只读文件。
-- **关键约束**：主密钥一旦被用来加密数据，就必须持续可用直到对应密文被清除/重加密；**绝不能每次启动都生成新密钥**（否则数据库中所有密文作废）。自动生成只在「env 空 + 文件不存在」时发生一次。该文件与数据库同等重要，需纳入备份策略（文档写明）。
-- 密文格式：`v1:<iv_b64>:<tag_b64>:<ciphertext_b64>`，自带版本号便于将来换算法；换密钥时走「解密旧密文 → 新密钥重加密 → 原子替换」的 rewrap 流程（当前只有一个字段，首个版本先写明「换密钥需重新填 key」的简化策略，自动 rewrap 作为后续可选增强）。
-- 导出 `getMasterKey()` / `encryptSecret(plain)` / `decryptSecret(payload)` / `maskSecret(plain)` 四个纯函数（首次调用时懒加载主密钥，缺文件则生成），单测覆盖 round-trip、篡改 tag 解密失败、错误密钥、env 覆盖文件、自动生成只发生一次（模拟多次调用读同一文件）。
+- **主密钥必填，来自环境变量 `SECRET_ENCRYPTION_KEY`**（64 位十六进制 = 32 字节），部署方在上线前生成并写入 `.env`（如 `openssl rand -hex 32`）。`.env.example` 标注为必填；`scripts/check-env.sh` 第 5 节增加该项检查（缺失或格式非法即 `FAIL` 并 `exit 1`），作为上线前门禁。不提供自动生成、不提供文件回退——避免「容器重建导致密钥变化 → 数据库密文全部作废」的事故面。
+- 缺失/格式错时：涉及该字段的读写直接失败关闭（设置页报明确错误，分析任务跳过 LLM 并记日志），不静默回退明文或生成临时密钥。
+- 密文格式：`v1:<iv_b64>:<tag_b64>:<ciphertext_b64>`，自带版本号便于将来换算法/换密钥。
+- 导出 `encryptSecret(plain)` / `decryptSecret(payload)` / `maskSecret(plain)` 三个纯函数 + `validateMasterKey()`（供 check-env 与启动校验复用），单测覆盖 round-trip、篡改 tag 解密失败、错误密钥、非法格式、缺 env。
+- 换密钥运维：轮换 `SECRET_ENCRYPTION_KEY` 后旧密文无法解密——文档写明「换密钥 = 设置页重新填一次 key」；不提供自动 rewrap（当前只有一个字段，不值当）。密钥值本身不进数据库、不进日志、不进 API 响应。
 
 ### 后端
 
@@ -57,12 +58,14 @@
 - `docs/API.md`：settings 接口的脱敏/留空语义、单项 PUT 用法。
 - `docs/DB.md`：`ai_analysis_api_key` 密文键、新环境变量 `SECRET_ENCRYPTION_KEY`。
 - `docs/ARCHITECTURE.md`：把「api_key 绝不入库」更新为「密文入库、脱敏展示、env 兜底、页面优先」，并写明加解密模块与轮换策略。
-- `.env.example`：补 `SECRET_ENCRYPTION_KEY` 示例与 64 位十六进制说明。
+- `.env.example`：补 `SECRET_ENCRYPTION_KEY` 示例与「必填｜64 位 hex｜`openssl rand -hex 32` 生成｜一旦写入不可随意更换（更换需重填页面 key）」说明；与该节其他必填项（DB_*/REDIS_*）并列，不放可选区。
+- `scripts/check-env.sh`：第 5 节用 `check_env` 校验非空，再单独校验 64 位 hex 格式（非法按 `FAIL` 计）；不打印密钥值本身。
+- `test/env-config.test.js` 或新增 `test/check-env-gate.test.js`：静态断言 `check-env.sh` 的必填清单包含 `SECRET_ENCRYPTION_KEY`（防止以后误删门禁），并断言 `.env.example` 有该项且标注必填。
 
 ## 风险与回滚
 
-- 主密钥文件丢失/轮换 ⇒ 已存密文解不开 ⇒ 设置页重新填一次 key（env 兜底仍可用）；不会泄漏明文。**自动生成只在首次发生，文件必须与数据库一起备份**。
-- 加解密模块保证主密钥始终可用（env 或自动生成的持久化文件），因此不再存在「密钥缺失导致 LLM 降级」的情况；仅当环境变量格式非法（非 64 位 hex）时 fail-closed 并报明确错误。
+- 主密钥丢失/轮换 ⇒ 已存密文解不开 ⇒ 设置页重新填一次 key（env 兜底仍可用）；不会泄漏明文。**env 必填不能省**：上线门禁保证部署时已显式写入，杜绝自动生成带来的「密钥悄悄变化」事故。
+- 主密钥缺失/非法 ⇒ 启动期校验 + check-env 门禁双重失败关闭（明确报错，不启动/不降级）；格式必须 64 位 hex。
 - 回滚：把 settings 表 `ai_analysis_api_key` 行删掉即回落到 env key；无需改代码。
 
 ## 工作量估计
