@@ -3,10 +3,29 @@ const router = express.Router();
 const pool = require('../db/index');
 const DataService = require('../services/DataService');
 const transcodeQueue = require('../lib/core/TranscodeQueue');
+const { validateMasterKey, encryptSecret, decryptSecret, maskSecret } = require('../lib/utils/secret-crypto');
+
+const SECRET_SETTING_KEY = 'ai_analysis_api_key';
+
+/**
+ * GET 响应中把该 key 的密文替换为脱敏串（或空串），rows 与 map 两处都要处理。
+ */
+function maskSecretInResponse(rows, map) {
+  const row = rows.find((r) => r.key === SECRET_SETTING_KEY);
+  if (!row) return;
+  let masked = '';
+  if (row.value && validateMasterKey().ok) {
+    const plain = decryptSecret(row.value);
+    if (plain !== null) masked = maskSecret(plain);
+  }
+  row.value = masked;
+  map[SECRET_SETTING_KEY] = masked;
+}
 
 router.get('/settings', async (req, res) => {
   try {
     const { rows, map } = await DataService.getSettings();
+    maskSecretInResponse(rows, map);
     res.json({ status: 'ok', data: rows, map });
   } catch (err) {
     console.error('[settings] 查询失败:', err);
@@ -18,18 +37,32 @@ router.put('/settings/:key', async (req, res) => {
   try {
     const { key } = req.params;
     const { value } = req.body;
+    const isSecret = key === SECRET_SETTING_KEY;
+    if (isSecret) {
+      if (typeof value !== 'string' || !value.trim()) {
+        return res.json({ status: 'ok', data: { key, unchanged: true } });
+      }
+      if (!validateMasterKey().ok) {
+        return res.status(400).json({ status: 'Error', message: '主密钥未配置或格式非法，无法保存 API Key' });
+      }
+    }
+    const storedValue = isSecret ? encryptSecret(value) : value;
     const result = await pool.query(
       `INSERT INTO settings (key, value) VALUES ($1, $2)
        ON CONFLICT (key) DO UPDATE SET value = $2, updated_at = NOW()
        RETURNING *`,
-      [key, value]
+      [key, storedValue]
     );
 
     if (key === 'transcode_concurrency') {
       await transcodeQueue.reloadConcurrency();
     }
 
-    res.json({ status: 'ok', data: result.rows[0] });
+    if (isSecret) {
+      res.json({ status: 'ok', data: { key } });
+    } else {
+      res.json({ status: 'ok', data: result.rows[0] });
+    }
   } catch (err) {
     console.error('[settings] 更新失败:', err);
     res.status(500).json({ status: 'Error', message: '更新失败' });
@@ -43,7 +76,8 @@ router.put('/settings', async (req, res) => {
       return res.status(400).json({ status: 'Error', message: '请求格式错误' });
     }
 
-    const entries = Object.entries(updates);
+    // 脱敏串回写会覆盖真实密文；该 key 只能通过单项 PUT 更新
+    const entries = Object.entries(updates).filter(([key]) => key !== SECRET_SETTING_KEY);
     if (entries.length === 0) {
       return res.json({ status: 'ok', data: [] });
     }
@@ -72,7 +106,7 @@ router.put('/settings', async (req, res) => {
       await transcodeQueue.reloadConcurrency();
     }
 
-    res.json({ status: 'ok', data: result.rows });
+    res.json({ status: 'ok', data: result.rows.filter((r) => r.key !== SECRET_SETTING_KEY) });
   } catch (err) {
     console.error('[settings] 批量更新失败:', err);
     res.status(500).json({ status: 'Error', message: '更新失败' });
