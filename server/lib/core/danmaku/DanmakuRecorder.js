@@ -13,6 +13,20 @@ const NATIVE_FLUSH_INTERVAL_MS = 500;
 const NATIVE_FLUSH_MAX_EVENTS = 20;
 
 /**
+ * v1.15.0：全局弹幕开关改用 danmaku_enabled（语义准确）。
+ * kuaishou_danmaku_enabled 保留为兼容回退，下版本弃用。
+ * 新键存在时（哪怕是 'false'）以新键为准，避免旧值让新设置失效。
+ */
+async function isGlobalDanmakuEnabled() {
+  const newKey = await DataService.getSetting('danmaku_enabled', null);
+  if (newKey !== null && newKey !== undefined && newKey !== '') {
+    return newKey === 'true';
+  }
+  const legacy = await DataService.getSetting('kuaishou_danmaku_enabled', 'false');
+  return legacy === 'true';
+}
+
+/**
  * DanmakuRecorder — 弹幕录制器
  *
  * 职责：
@@ -87,8 +101,8 @@ class DanmakuRecorder {
     // 房间级开关只对扩展采集平台生效：其他平台开启后既不会有扩展推送，
     // 也不应在这里凭空创建空的采集记录与 JSONL 文件。
     const extensionPlatformAllowed = extensionDanmakuEnabled && supportsExtensionDanmaku(platform);
-    const enabled = await DataService.getSetting('kuaishou_danmaku_enabled', 'false');
-    if (enabled !== 'true' && !extensionPlatformAllowed) {
+    const enabled = await isGlobalDanmakuEnabled();
+    if (!enabled && !extensionPlatformAllowed) {
       return null;
     }
 
@@ -600,8 +614,8 @@ class DanmakuRecorder {
    * @private
    */
   async _writeOrphanBatch(roomUrl, events) {
-    const enabled = await DataService.getSetting('kuaishou_danmaku_enabled', 'false');
-    if (enabled !== 'true') {
+    const enabled = await isGlobalDanmakuEnabled();
+    if (!enabled) {
       let room = null;
       try {
         room = await DataService.getRoomByUrl(roomUrl);

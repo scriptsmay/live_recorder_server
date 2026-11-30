@@ -96,13 +96,13 @@ const settingGroups: SettingGroup[] = [
     tone: 'rose',
     icon: 'm15.75 10.5 4.72-4.72a.75.75 0 0 1 1.28.53v11.38a.75.75 0 0 1-1.28.53l-4.72-4.72M4.5 18.75h9a2.25 2.25 0 0 0 2.25-2.25v-9a2.25 2.25 0 0 0-2.25-2.25h-9A2.25 2.25 0 0 0 2.25 7.5v9a2.25 2.25 0 0 0 2.25 2.25Z',
     items: [
-      {
-        key: 'downloader',
-        label: '下载插件',
-        desc: '选择录制的下载引擎',
-        type: 'select',
-        options: ['ffmpeg'],
-      },
+      // {
+      //   key: 'downloader',
+      //   label: '下载插件',
+      //   desc: '选择录制的下载引擎',
+      //   type: 'select',
+      //   options: ['ffmpeg'],
+      // },
       {
         key: 'pool_size',
         label: '下载线程池大小',
@@ -153,9 +153,9 @@ const settingGroups: SettingGroup[] = [
         attrs: { min: 0, step: 1 },
       },
       {
-        key: 'kuaishou_danmaku_enabled',
+        key: 'danmaku_enabled',
         label: '启用弹幕录制',
-        desc: '是否在快手直播录制时同时采集弹幕数据',
+        desc: '全局开关；开启后在录制期间采集弹幕，具体平台由原生弹幕白名单或房间级扩展弹幕开关决定',
         type: 'select',
         options: ['false', 'true'],
       },

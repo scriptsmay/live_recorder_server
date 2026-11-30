@@ -8,6 +8,115 @@ const DanmakuRecorder = require('../server/lib/core/danmaku/DanmakuRecorder');
 // _normalizeEvent 时间戳处理测试
 // ============================================================
 
+/**
+ * v1.15.0：全局弹幕开关迁移到 danmaku_enabled，旧的 kuaishou_danmaku_enabled
+ * 保留作为兼容回退（下版本弃用）。这两个用例锁住「新键优先、旧键兜底」。
+ */
+describe('DanmakuRecorder 全局弹幕开关读取（新键优先 / 旧键兼容）', () => {
+  const DataService = require('../server/services/DataService');
+
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
+  test('_startCapture 读取 danmaku_enabled=true 时不读取旧键', async () => {
+    const pool = require('../server/db/index');
+    const prevDir = process.env.VIDEO_DOWNLOAD_DIR;
+    process.env.VIDEO_DOWNLOAD_DIR = '/tmp/xhs-danmaku-enabled-test';
+
+    const spy = jest
+      .spyOn(DataService, 'getSetting')
+      .mockImplementation(async (key, defaultValue) => (key === 'danmaku_enabled' ? 'true' : defaultValue));
+    const fs = require('fs');
+    jest.spyOn(fs, 'existsSync').mockReturnValue(true);
+    jest.spyOn(fs, 'openSync').mockReturnValue(99);
+    pool.query.mockResolvedValueOnce({ rows: [] }).mockResolvedValueOnce({ rows: [{ id: 1234 }] });
+
+    try {
+      const captureId = await DanmakuRecorder.startCapture({
+        sessionId: 81,
+        roomId: 31,
+        roomUrl: 'https://www.huya.com/81181',
+        platform: 'huya',
+        recordingStartedAt: 1700000000000,
+      });
+      expect(captureId).toBe(1234);
+      expect(spy).toHaveBeenCalledWith('danmaku_enabled', null);
+      expect(spy).not.toHaveBeenCalledWith('kuaishou_danmaku_enabled', 'false');
+      expect(spy).not.toHaveBeenCalledWith('danmaku_enabled', 'true');
+    } finally {
+      if (prevDir === undefined) delete process.env.VIDEO_DOWNLOAD_DIR;
+      else process.env.VIDEO_DOWNLOAD_DIR = prevDir;
+    }
+  });
+
+  test('danmaku_enabled=false 明确关闭时，即使旧键 kuaishou_danmaku_enabled=true 也不采集', async () => {
+    const fs = require('fs');
+    const DataService = require('../server/services/DataService');
+    jest
+      .spyOn(DataService, 'getSetting')
+      .mockImplementation(async (key, _defaultValue) => (key === 'danmaku_enabled' ? 'false' : 'true'));
+    const openSpy = jest.spyOn(fs, 'openSync');
+
+    const captureId = await DanmakuRecorder.startCapture({
+      sessionId: 82,
+      roomId: 32,
+      roomUrl: 'https://www.huya.com/82282',
+      platform: 'huya',
+      recordingStartedAt: 1700000000000,
+    });
+
+    expect(captureId).toBeNull();
+    expect(openSpy).not.toHaveBeenCalled();
+    expect(DataService.getSetting).toHaveBeenCalledWith('danmaku_enabled', null);
+    expect(DataService.getSetting).not.toHaveBeenCalledWith('kuaishou_danmaku_enabled', 'false');
+  });
+
+  test('_writeOrphanBatch 在 danmaku_enabled 缺失时回退读取旧键 kuaishou_danmaku_enabled', async () => {
+    const DataService = require('../server/services/DataService');
+    jest
+      .spyOn(DataService, 'getSetting')
+      .mockImplementation(async (key, defaultValue) => (key === 'kuaishou_danmaku_enabled' ? 'true' : defaultValue));
+    const fs = require('fs');
+    jest.spyOn(fs, 'existsSync').mockReturnValue(true);
+    jest.spyOn(fs, 'appendFileSync').mockImplementation(() => {});
+    const pool = require('../server/db/index');
+    pool.query
+      .mockReset()
+      .mockResolvedValueOnce({ rowCount: 0, rows: [] })
+      .mockResolvedValueOnce({ rows: [{ id: 5678 }] });
+
+    const res = await DanmakuRecorder.writeBatch('https://live.kuaishou.com/u/legacy-switch-test', [
+      { ts_abs_ms: 1700000005000, type: 'comment', user: 'Legacy', text: 'old-key-fallback' },
+    ]);
+    expect(res.orphan).toMatchObject({ id: 5678, event_count: 1 });
+    expect(DataService.getSetting).toHaveBeenCalledWith('danmaku_enabled', null);
+    expect(DataService.getSetting).toHaveBeenCalledWith('kuaishou_danmaku_enabled', 'false');
+  });
+});
+
+/**
+ * 迁移 SQL 采用静态检查：migrate() 依赖真实 pg client，这里锁住「存量库旧键=true 时继承到新键」的
+ * SQL 语义以及默认值存在性，防止后续改动误删这段兼容逻辑。
+ */
+describe('migrate.js 中 danmaku_enabled 迁移继承', () => {
+  const fs = require('fs');
+  const path = require('path');
+  const src = fs.readFileSync(path.join(__dirname, '..', 'server', 'db', 'migrate.js'), 'utf8');
+
+  test('迁移保留 kuaishou_danmaku_enabled 兼容键（不删除、不改存量值）', () => {
+    expect(src).toContain("['kuaishou_danmaku_enabled', 'false']");
+  });
+
+  test('首次插入 danmaku_enabled 时继承旧键当前值，且不覆盖用户后续修改', () => {
+    expect(src).toMatch(/INSERT\s+INTO\s+settings\s*\(key,\s*value\)\s+VALUES\s*\('danmaku_enabled'/);
+    expect(src).toMatch(/SELECT\s+value\s+FROM\s+settings\s+WHERE\s+key\s*=\s*'kuaishou_danmaku_enabled'/);
+    expect(src).toMatch(/COALESCE\(NULLIF\(/);
+    expect(src).toMatch(/ON\s+CONFLICT\s*\(key\)\s+DO\s+NOTHING/);
+    expect(src).not.toMatch(/UPDATE\s+settings\s+AS\s+new/);
+  });
+});
+
 describe('DanmakuRecorder._normalizeEvent — 时间戳优先级', () => {
   const SESSION_START = 1700000000000; // 固定基准时间
 
@@ -348,6 +457,7 @@ describe('DanmakuRecorder.writeBatch — 批次时间戳分配', () => {
     process.env.VIDEO_DOWNLOAD_DIR = '/tmp/xhs-orphan-test';
 
     jest.spyOn(DataService, 'getSetting').mockResolvedValueOnce('true');
+    const fs = require('fs');
     jest.spyOn(fs, 'existsSync').mockReturnValue(true);
     jest.spyOn(fs, 'appendFileSync').mockImplementation(() => {});
     pool.query.mockResolvedValueOnce({ rowCount: 0, rows: [] }).mockResolvedValueOnce({ rows: [{ id: 777 }] });
@@ -377,6 +487,7 @@ describe('DanmakuRecorder.writeBatch — 批次时间戳分配', () => {
     process.env.VIDEO_DOWNLOAD_DIR = '/tmp/xhs-capture-test';
 
     jest.spyOn(DataService, 'getSetting').mockResolvedValueOnce('false');
+    const fs = require('fs');
     jest.spyOn(fs, 'existsSync').mockReturnValue(true);
     jest.spyOn(fs, 'openSync').mockReturnValue(99);
     pool.query.mockResolvedValueOnce({ rows: [] }).mockResolvedValueOnce({ rows: [{ id: 888 }] });
@@ -425,6 +536,7 @@ describe('DanmakuRecorder.writeBatch — 批次时间戳分配', () => {
     process.env.VIDEO_DOWNLOAD_DIR = '/tmp/xhs-idempotent-test';
 
     jest.spyOn(DataService, 'getSetting').mockResolvedValue('false');
+    const fs = require('fs');
     jest.spyOn(fs, 'existsSync').mockReturnValue(true);
     const openSpy = jest.spyOn(fs, 'openSync').mockReturnValue(99);
     pool.query.mockResolvedValueOnce({ rows: [] }).mockResolvedValueOnce({ rows: [{ id: 999 }] });

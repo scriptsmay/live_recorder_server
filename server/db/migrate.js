@@ -533,8 +533,10 @@ async function runMigration() {
       ['hls_segment_duration', '10'],
       ['hls_cleanup_days', '30'],
       ['log_retention_days', '30'],
+      // v1.15.0：全局弹幕录制开关改名 danmaku_enabled；kuaishou_danmaku_enabled
+      // 保留为兼容回退（下版本弃用），故不从 settings 中删除，也不改其存量值。
       ['kuaishou_danmaku_enabled', 'false'],
-      // v1.13.0 AI 弹幕分析（api_key 不进 settings，只走环境变量 AI_ANALYSIS_API_KEY；
+      // v1.13.0 AI 弹幕分析（v1.15.0 起 api_key 由设置页密文入库，环境变量 AI_ANALYSIS_API_KEY 仅作兜底；
       // base_url 默认空 = LLM 层降级为纯统计，部署者在设置页填入自己的 OpenAI 兼容端点后生效）
       ['ai_analysis_enabled', 'false'],
       ['ai_analysis_auto_enabled', 'false'],
@@ -584,6 +586,16 @@ async function runMigration() {
         [key, value]
       );
     }
+
+    // v1.15.0：存量库若旧键已开启则一次性继承到新键，避免升级后弹幕录制静默关闭。
+    // COALESCE(NULLIF(...)) 只在首次启动时取旧值：新键记录存在后后续重启不再覆盖用户对新键的修改。
+    // 之后新键独立生效，旧键不再被读取（保留到下版本弃用）。
+    await client.query(`
+      INSERT INTO settings (key, value) VALUES ('danmaku_enabled',
+        COALESCE(NULLIF((SELECT value FROM settings WHERE key = 'kuaishou_danmaku_enabled'), ''), 'false')
+      )
+      ON CONFLICT (key) DO NOTHING
+    `);
 
     // 投稿记录合并查询性能索引
     await client.query(`
