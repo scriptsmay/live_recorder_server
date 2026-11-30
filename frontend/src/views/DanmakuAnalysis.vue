@@ -239,7 +239,7 @@ onMounted(loadData)
                 <th class="px-4 py-3 text-right font-medium text-gray-500 w-20">弹幕</th>
                 <th class="px-4 py-3 text-right font-medium text-gray-500 w-24">时长(分)</th>
                 <th class="px-4 py-3 text-right font-medium text-gray-500 w-16">高光</th>
-                <th class="px-4 py-3 text-left font-medium text-gray-500">一句话总结</th>
+                <th class="px-4 py-3 text-left font-medium text-gray-500">总结</th>
                 <th class="px-4 py-3 text-left font-medium text-gray-500 w-36">时间</th>
                 <th class="px-4 py-3 text-right font-medium text-gray-500 w-40">操作</th>
               </tr>

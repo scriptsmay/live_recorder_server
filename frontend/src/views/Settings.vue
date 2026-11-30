@@ -127,7 +127,7 @@ const settingGroups: SettingGroup[] = [
       {
         key: 'max_upload_limit',
         label: '上传重试次数限制',
-        desc: '每个录制会话的上传次数上限，重启服务后重置。默认 99（较大值以兼容旧用户），建议设为 2-3',
+        desc: '每个录制会话的上传次数上限，24 小时内有效。默认 99（较大值以兼容旧用户），建议设为 2-3',
         type: 'number',
         attrs: { min: 1, max: 999 },
       },
@@ -141,7 +141,7 @@ const settingGroups: SettingGroup[] = [
       {
         key: 'watchdog_timeout',
         label: '录制状态检查超时（秒）',
-        desc: '超过此时长无活动则标记为完成',
+        desc: '超过此时长无活动则判定为中断，下播确认后标记完成',
         type: 'number',
         attrs: { min: 10, max: 3600 },
       },
@@ -183,14 +183,14 @@ const settingGroups: SettingGroup[] = [
       {
         key: 'ai_analysis_auto_enabled',
         label: '下播自动分析',
-        desc: '总开关开启后，快手会话下播自动入队分析',
+        desc: '总开关开启后，下播自动入队分析（目前仅支持快手平台）',
         type: 'select',
         options: ['false', 'true'],
       },
       {
         key: 'ai_analysis_notify_enabled',
         label: '分析完成通知',
-        desc: '分析完成后按房间通知设置发送摘要（高光数 + 一句话总结）',
+        desc: '分析完成后按房间通知设置发送摘要（高光数 + 简要总结）',
         type: 'select',
         options: ['false', 'true'],
       },
@@ -242,13 +242,6 @@ const settingGroups: SettingGroup[] = [
         options: ['true', 'false'],
       },
       {
-        key: 'hls_segment_duration',
-        label: 'HLS 分段时长（秒）',
-        desc: '每个 HLS 分段的时间长度，默认 10 秒',
-        type: 'number',
-        attrs: { min: 5, max: 60 },
-      },
-      {
         key: 'hls_cleanup_days',
         label: 'HLS 清理天数',
         desc: '超过此天数的 HLS 文件将被自动清理，设为 0 则不清理',
@@ -293,7 +286,7 @@ const settingGroups: SettingGroup[] = [
       {
         key: 'file_cleanup_categories',
         label: '清理分类',
-        desc: '留空清理全部；可填 recording,replay,danmaku 逗号分隔',
+        desc: '留空清理全部；可填 recording,replay,danmaku,orphan 逗号分隔',
         type: 'text',
       },
       {

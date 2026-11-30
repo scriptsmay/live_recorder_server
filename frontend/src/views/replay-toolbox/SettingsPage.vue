@@ -79,6 +79,9 @@ async function handleSave() {
               {{ t.name }}
             </option>
           </select>
+          <span class="mt-1 block text-xs text-gray-400">
+            是否投稿由此决定：配置模板即自动投稿，留空则不投稿。
+          </span>
         </label>
         <label class="block">
           <span class="text-xs text-gray-500">单次最大处理数</span>
@@ -89,34 +92,6 @@ async function handleSave() {
             class="mt-1 w-full px-3 py-1.5 text-sm border border-gray-300 rounded-lg focus:ring-2 focus:ring-brand-500 focus:border-brand-500 outline-none"
           />
         </label>
-        <div class="flex items-start justify-between gap-3 text-sm text-gray-700">
-          <div>
-            <span>自动投稿</span>
-            <p class="mt-0.5 text-xs text-gray-400">回放处理完成后自动按所选模板投稿</p>
-          </div>
-          <button
-            type="button"
-            role="switch"
-            :aria-checked="settingsDraft.auto_upload === 'true'"
-            aria-label="自动投稿"
-            class="relative mt-0.5 inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors duration-200"
-            :class="
-              settingsDraft.auto_upload === 'true'
-                ? 'bg-brand-600 shadow-[0_0_14px_-2px_var(--color-brand-500)]'
-                : 'bg-gray-300'
-            "
-            @click="
-              settingsDraft.auto_upload = settingsDraft.auto_upload === 'true' ? 'false' : 'true'
-            "
-          >
-            <span
-              class="inline-block h-5 w-5 transform rounded-full bg-[#ffffff] shadow-sm transition-transform duration-200"
-              :class="
-                settingsDraft.auto_upload === 'true' ? 'translate-x-[22px]' : 'translate-x-0.5'
-              "
-            />
-          </button>
-        </div>
         <div class="flex items-start justify-between gap-3 text-sm text-gray-700">
           <div>
             <span>下播自动拉取回放</span>

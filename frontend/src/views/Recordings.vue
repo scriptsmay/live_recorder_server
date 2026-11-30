@@ -122,7 +122,7 @@ async function handleTranscode(rec: RecordingRow) {
 async function handleReencode(rec: RecordingRow) {
   const filename = getFileName(rec.file_path)
   const ok = await confirm(
-    `将该 HEVC 文件重新编码为 H.264，浏览器可播、B 站可投稿。转码先写入临时文件、成功后替换源文件，失败不影响原文件。确定？`,
+    `将该文件重新编码为 H.264，浏览器可播、B 站可投稿。转码先写入临时文件、成功后替换源文件，失败不影响原文件。确定？`,
     { title: filename },
   )
   if (!ok) return
@@ -319,7 +319,7 @@ watch(
                       DIRECT_PLAY_EXT.test(rec.file_path)
                     "
                     class="px-2 py-1 text-xs rounded border border-violet-300 text-violet-600 hover:bg-violet-50 transition-colors"
-                    title="HEVC→H.264"
+                    title="重转 H.264"
                     @click="handleReencode(rec)"
                   >
                     重转H264
