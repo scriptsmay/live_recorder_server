@@ -932,7 +932,7 @@ ReplayAutoTrigger.scanSessionsInBackground()（下播触发，30 分钟限频）
 
 自动入队的状态白名单：`pending` / `extracted` / `downloaded` / `cut` / `fixed` / `upload_started`。`failed` 与 `cancelled` 刻意排除——队列任务结束时会释放 `replay:queued:record:{id}`，把它们纳入自动重试会让永久性失败（如 m3u8 过期）每轮重拉一遍；失败记录仍可在回放工具箱手动重试。
 
-扫描前提：全局 `replay_auto_trigger_enabled=true` 且 `replay_enabled` 不为 `false`；Redis 不可用时 fail-closed 跳过本轮（不取号、不打快手接口）。
+扫描前提：全局 `replay_auto_trigger_enabled=true` 且 `replay_enabled` 不为 `false`；Redis 不可用时 fail-closed 跳过本轮（不取号、不打快手接口）。全局总开关在「全局设置 → 回放设置」页维护（开启后逐个主播配置生效）；主播级开关在「回放工具箱 → 主播 → 配置」页维护（`auto_trigger` 下播触发开 / `auto_trigger_schedule` 定时拉取 cron）。
 
 ### 关键设计
 
