@@ -203,7 +203,7 @@ const settingGroups: SettingGroup[] = [
       {
         key: 'ai_analysis_model',
         label: '分析模型',
-        desc: '主模型；失败自动回退备用模型链',
+        desc: '主模型；失败自动回退内置备用模型（可由环境变量 AI_ANALYSIS_FALLBACK_MODELS 覆盖）',
         type: 'text',
       },
     ],
@@ -237,7 +237,7 @@ const settingGroups: SettingGroup[] = [
       {
         key: 'auto_generate_hls',
         label: '自动生成 HLS',
-        desc: '转码完成后自动生成 HLS 索引（推荐开启，零重编码，速度极快）',
+        desc: '录制完成后自动生成 HLS 索引（非 HEVC 输入零重编码；HEVC 会重编码为 H.264）',
         type: 'select',
         options: ['true', 'false'],
       },
@@ -327,7 +327,7 @@ const settingGroups: SettingGroup[] = [
       {
         key: 'webhook_enabled',
         label: '启用 Webhook 通知',
-        desc: '启用后所有通知以统一 JSON 格式 POST 到自定义 URL，不启用默认降级使用环境变量中 MESSAGE_ 相关定义',
+        desc: '启用后所有通知以统一 JSON 格式 POST 到自定义 URL；不启用则本通道不发送',
         type: 'select',
         options: ['false', 'true'],
       },
