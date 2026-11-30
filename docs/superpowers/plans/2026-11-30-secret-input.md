@@ -186,6 +186,7 @@ git commit -m "feat(analysis): AI Key 页面配置优先、env 兜底"
   - 查看态：文案 `LiteLLM API Key` + `<span>{{ secretMasked || '未配置' }}</span>` + 编辑图标按钮（进入编辑态）。
   - 编辑态：空 `<input type="password">`（placeholder「留空则不修改」）+ 保存按钮 + 取消按钮；保存调用 `apiPut('/api/settings/ai_analysis_api_key', { value: secretDraft })`，成功后刷新 `GET /api/settings` 的脱敏值并退出编辑态；取消直接退出。
   - 说明文案：「优先于环境变量；留空保存表示不修改；数据库中加密存储」。
+  - 同步把 base_url 设置项 desc 里「API Key 只走环境变量 AI_ANALYSIS_API_KEY，不入库」改成新口径（页面配置优先、env 兜底、密文入库）。
   - 错误处理：请求失败 toast.error，保持编辑态不清空输入。
 
 - [ ] **Step 2: 校验不参与全量保存**

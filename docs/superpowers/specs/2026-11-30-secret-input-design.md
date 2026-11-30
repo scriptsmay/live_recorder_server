@@ -57,7 +57,8 @@
 
 - `docs/API.md`：settings 接口的脱敏/留空语义、单项 PUT 用法。
 - `docs/DB.md`：`ai_analysis_api_key` 密文键、新环境变量 `SECRET_ENCRYPTION_KEY`。
-- `docs/ARCHITECTURE.md`：把「api_key 绝不入库」更新为「密文入库、脱敏展示、env 兜底、页面优先」，并写明加解密模块与轮换策略。
+- `docs/ARCHITECTURE.md`：把「api_key 绝不入库」更新为「密文入库、脱敏展示、env 兜底、页面优先」，并写明加解密模块与轮换策略；同时记录生产 `.env` 中 `AI_ANALYSIS_API_BASE` / `AI_ANALYSIS_MODEL` 为代码不读的死配置（base/model 实际从 settings 表读），发版时可清理。
+- `frontend/src/views/Settings.vue:200`：base_url 项 desc 中「API Key 只走环境变量 AI_ANALYSIS_API_KEY，不入库」需同步改为新口径（页面配置优先、env 兜底、密文入库），属 Task 4 范围。
 - `.env.example`：补 `SECRET_ENCRYPTION_KEY` 示例与「必填｜64 位 hex｜`openssl rand -hex 32` 生成｜一旦写入不可随意更换（更换需重填页面 key）」说明；与该节其他必填项（DB_*/REDIS_*）并列，不放可选区。
 - `scripts/check-env.sh`：第 5 节用 `check_env` 校验非空，再单独校验 64 位 hex 格式（非法按 `FAIL` 计）；不打印密钥值本身。
 - `test/env-config.test.js` 或新增 `test/check-env-gate.test.js`：静态断言 `check-env.sh` 的必填清单包含 `SECRET_ENCRYPTION_KEY`（防止以后误删门禁），并断言 `.env.example` 有该项且标注必填。
