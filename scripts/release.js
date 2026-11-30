@@ -36,14 +36,14 @@ function getRecentCommits() {
   }
 }
 
-// 调用大模型生成 Release Note (支持 LiteLLM 格式配置)
+// 调用大模型生成 Release Note (支持 LLM 格式配置)
 async function generateReleaseNoteAI(commits) {
   // 从环境变量中获取 AI 配置
   const apiKey = process.env.AI_API_KEY;
   const apiBase = process.env.AI_API_BASE || 'https://api.deepseek.com';
   const aiModel = process.env.AI_MODEL || 'deepseek/deepseek-v4-flash';
 
-  // 提取模型名称（兼容 LiteLLM 格式 provider/model_name）
+  // 提取模型名称（兼容 LLM 格式 provider/model_name）
   const model = aiModel.includes('/') ? aiModel.split('/')[1] : aiModel;
 
   // 增加一道安全校验，防止没配变量直接运行报错

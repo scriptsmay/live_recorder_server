@@ -175,7 +175,7 @@ VIDEO_DOWNLOAD_DIR/
       analyzeSession()  读 danmaku/{sid}.jsonl
         ├── 统计层  三层降级阈值（mean×2.5 → mean×1.5 → 绝对峰值）+ 不足 5 段按加权补足
         │           （score=区间均值加权；系统事件双分支剔除；统计口径与加权检测口径分离）
-        ├── LLM 层  litellm-client.completeWithFallback()：每模型普通+strict 两试、
+        ├── LLM 层  llm-client.completeWithFallback()：每模型普通+strict 两试、
         │           每试 3 次 HTTP 线性退避、temperature 拒收自愈、回退链；
         │           缺 key/全链失败 → 纯统计报告照出（llm_ok=false）
         └── 产物    danmaku_analysis/{sid}.html（自包含，零 JS 零外链）+ {sid}.json → 落 danmaku_analysis_records

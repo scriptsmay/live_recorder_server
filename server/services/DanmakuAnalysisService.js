@@ -10,7 +10,7 @@ const {
   getDanmakuAnalysisHtmlPath,
   getDanmakuAnalysisJsonPath,
 } = require('../lib/utils/tool');
-const llm = require('../lib/core/llm/litellm-client');
+const llm = require('../lib/core/llm/llm-client');
 const { decryptSecret } = require('../lib/utils/secret-crypto');
 
 /**

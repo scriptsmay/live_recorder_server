@@ -12,7 +12,7 @@ jest.mock('../server/db/redis', () => ({
 }));
 jest.mock('../server/services/DataService', () => ({ getSetting: jest.fn() }));
 jest.mock('../server/config/config', () => ({ AI_ANALYSIS_API_KEY: '', AI_ANALYSIS_FALLBACK_MODELS: '' }));
-jest.mock('../server/lib/core/llm/litellm-client', () => ({
+jest.mock('../server/lib/core/llm/llm-client', () => ({
   completeWithFallback: jest.fn(),
   DEFAULT_MODEL: 'deepseek-v4.1-flash',
   DEFAULT_FALLBACK_MODELS: ['glm-5.3-flash'],
@@ -29,7 +29,7 @@ const TMP_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'analysis-key-'));
 process.env.VIDEO_DOWNLOAD_DIR = TMP_DIR;
 fs.mkdirSync(path.join(TMP_DIR, 'danmaku'), { recursive: true });
 const DataService = require('../server/services/DataService');
-const llm = require('../server/lib/core/llm/litellm-client');
+const llm = require('../server/lib/core/llm/llm-client');
 const svc = require('../server/services/DanmakuAnalysisService');
 const { encryptSecret } = require('../server/lib/utils/secret-crypto');
 

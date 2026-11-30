@@ -196,7 +196,7 @@ const settingGroups: SettingGroup[] = [
       },
       {
         key: 'ai_analysis_base_url',
-        label: 'LiteLLM Base URL',
+        label: 'LLM Base URL',
         desc: 'OpenAI 兼容端点，形如 https://xxx/v1；API Key 在下方单独配置（页面配置优先于环境变量，密文入库）',
         type: 'text',
       },
@@ -736,7 +736,7 @@ onMounted(fetchSettings)
               class="flex flex-col gap-2 py-4 sm:flex-row sm:items-center sm:justify-between sm:gap-6"
             >
               <div class="min-w-0 sm:max-w-[60%]">
-                <label class="block text-sm font-medium text-gray-800">LiteLLM API Key</label>
+                <label class="block text-sm font-medium text-gray-800">LLM API Key</label>
                 <p class="mt-1 text-xs leading-relaxed text-gray-400">
                   {{ secretMasked || '未配置' }}
                 </p>
