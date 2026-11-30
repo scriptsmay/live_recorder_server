@@ -267,6 +267,10 @@ check_env "DB_USER"     "数据库用户"
 check_env "DB_PASSWORD" "数据库密码"
 check_env "REDIS_HOST"  "Redis 主机"
 check_env "REDIS_PORT"  "Redis 端口（默认 6379）"
+check_env "SECRET_ENCRYPTION_KEY" "API Key 加密主密钥（64 位 hex，必填）"
+if [ -n "${SECRET_ENCRYPTION_KEY:-}" ] && [[ ! "$SECRET_ENCRYPTION_KEY" =~ ^[0-9a-fA-F]{64}$ ]]; then
+  log_fail "SECRET_ENCRYPTION_KEY — 格式非法（需 64 位 hex，可用 openssl rand -hex 32 生成）"
+fi
 
 # ─── 6. 可选环境变量 ────────────────────────────────────────
 section "6. 可选环境变量"
