@@ -11,6 +11,7 @@ const {
   getDanmakuAnalysisJsonPath,
 } = require('../lib/utils/tool');
 const llm = require('../lib/core/llm/litellm-client');
+const { decryptSecret } = require('../lib/utils/secret-crypto');
 
 /**
  * AI 弹幕分析服务（统计高光点 + LLM 文字总结）
@@ -899,9 +900,22 @@ class DanmakuAnalysisService {
       res.llm_error = '无高光区间，未调用 LLM';
     } else {
       const baseUrl = ((await DataService.getSetting('ai_analysis_base_url', '')) || '').trim();
-      const apiKey = config.AI_ANALYSIS_API_KEY;
-      if (!baseUrl || !apiKey) {
-        res.llm_error = '未配置 ai_analysis_base_url 或 AI_ANALYSIS_API_KEY，跳过 LLM（纯统计报告）';
+      // 页面配置优先（密文），env 作为兜底；解密失败 fail-closed 跳过 LLM
+      const storedKey = String((await DataService.getSetting('ai_analysis_api_key', '')) || '').trim();
+      let apiKey = '';
+      let decryptFailed = false;
+      if (storedKey) {
+        apiKey = decryptSecret(storedKey);
+        if (apiKey === null) {
+          apiKey = '';
+          decryptFailed = true;
+        }
+      }
+      if (!apiKey && !decryptFailed) apiKey = config.AI_ANALYSIS_API_KEY;
+      if (decryptFailed) {
+        res.llm_error = '页面配置的 AI API Key 解密失败，请重新填写（未调用 LLM）';
+      } else if (!baseUrl || !apiKey) {
+        res.llm_error = '未配置 ai_analysis_base_url 或 AI API Key（页面配置 / 环境变量），跳过 LLM（纯统计报告）';
       } else {
         const model = (await DataService.getSetting('ai_analysis_model', llm.DEFAULT_MODEL)) || llm.DEFAULT_MODEL;
         const fallbacks = config.AI_ANALYSIS_FALLBACK_MODELS

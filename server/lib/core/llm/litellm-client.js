@@ -9,7 +9,8 @@ const axios = require('axios');
  *  - JSON 解析失败不再重试 HTTP，交外层 strict 二试；
  *  - 回退链每模型「普通 + strict」两试，全链失败返回错误集合不抛异常（报告照出）。
  *
- * api_key 只走环境变量（config.AI_ANALYSIS_API_KEY），绝不落库/落日志。
+ * apiKey 由调用方注入：设置页加密存储的密文解密值优先，环境变量 AI_ANALYSIS_API_KEY 兜底；
+ * 客户端本身不读取 env、不落库、不落日志。
  */
 
 const DEFAULT_MODEL = 'deepseek-v4.1-flash';
