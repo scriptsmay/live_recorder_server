@@ -521,6 +521,8 @@ async function runMigration() {
       ['transcode_concurrency', '3'],
       ['auto_generate_hls', 'true'],
       ['hls_enabled', 'true'],
+      // v1.15.0：hls_segment_duration 为遗留键——后端 hls-generator 固定 10 秒分段，
+      // 已从设置页移除，仅保留默认值以兼容存量库。
       ['hls_segment_duration', '10'],
       ['hls_cleanup_days', '30'],
       ['log_retention_days', '30'],
@@ -544,6 +546,8 @@ async function runMigration() {
       ['replay_queue_concurrency', '1'],
       ['replay_cron_enabled', 'false'],
       ['replay_cron_expr', '0 3 * * *'],
+      // v1.15.0：replay_auto_upload 为遗留键——回放流水线不消费该配置
+      // （投稿由是否配置投稿模板决定），前端开关已移除，仅保留默认值兼容存量库。
       ['replay_auto_upload', 'false'],
       ['replay_max_count_per_run', '1'],
       // v1.15.0 回放自动触发：全局总开关强制覆盖所有主播的 replay_settings.auto_trigger。

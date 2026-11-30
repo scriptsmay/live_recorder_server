@@ -987,7 +987,7 @@ curl -X PUT http://127.0.0.1:1123/api/settings/pool_size \
 | `auto_upload_grace_seconds`  | number | `180`    | 自动投稿冷静期（秒），与 `delay` 取较大值生效；范围 0–3600 |
 | `auto_generate_hls`          | string | `true`   | 自动生成 HLS，录制完成后自动生成 HLS 播放文件              |
 | `hls_enabled`                | string | `true`   | 是否启用 HLS 播放功能                                      |
-| `hls_segment_duration`       | number | `10`     | HLS 分片时长（秒）                                         |
+| `hls_segment_duration`       | number | `10`     | HLS 分片时长（秒）——遗留键：后端固定 10 秒                 |
 | `hls_cleanup_days`           | number | `30`     | HLS 独立保留期；`0` 禁用，正整数按生成时间每日清理         |
 | `transcode_concurrency`      | number | `3`      | 转码并发数，同时进行的转码任务数                           |
 | `transcode_hevc_to_h264`     | string | `true`   | HEVC 输入是否重编码为 H.264（浏览器可播、B 站可投稿）      |

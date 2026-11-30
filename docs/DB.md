@@ -329,7 +329,7 @@ KV 结构的全局配置表。
 | `transcode_concurrency`           | `3`                   | 转码队列并发数，控制同时处理的转码任务数                                                                                                       |
 | `auto_generate_hls`               | `true`                | 是否自动生成 HLS 播放文件                                                                                                                      |
 | `hls_enabled`                     | `true`                | 是否启用 HLS 播放功能                                                                                                                          |
-| `hls_segment_duration`            | `10`                  | HLS 分片时长（秒）                                                                                                                             |
+| `hls_segment_duration`            | `10`                  | HLS 分片时长（秒）——遗留键：后端固定 10 秒，v1.15.0 已从设置页移除                                                                                              |
 | `hls_cleanup_days`                | `30`                  | HLS 文件自动清理天数                                                                                                                           |
 | `log_retention_days`              | `30`                  | 日志文件保留天数，启动时和每日日志清理任务会删除超过该天数的日志文件                                                                           |
 | `danmaku_enabled`                 | `false`               | 全局弹幕录制开关：开启后录制期间采集弹幕；快手/小红书的房间级扩展弹幕也可单独开启。新键优先于下列兼容旧键                                     |
@@ -345,7 +345,7 @@ KV 结构的全局配置表。
 | `replay_queue_concurrency`        | `1`                   | 回放队列并发数（当前强制最大 1）                                                                                                               |
 | `replay_cron_enabled`             | `false`               | 是否启用回放定时任务                                                                                                                           |
 | `replay_cron_expr`                | `0 3 * * *`           | 回放定时任务表达式                                                                                                                             |
-| `replay_auto_upload`              | `false`               | 回放处理完成后是否自动投稿                                                                                                                     |
+| `replay_auto_upload`              | `false`               | 回放处理完成后是否自动投稿——遗留键：流水线不消费，投稿由是否配置模板决定，前端开关已移除                                                                                     |
 | `replay_max_count_per_run`        | `1`                   | 单次主播回放批处理默认数量                                                                                                                     |
 | `replay_auto_trigger_enabled`     | `false`               | v1.15.0 回放自动触发全局总开关，**强制覆盖**所有主播的 `replay_settings.auto_trigger`（一键停机用）                                            |
 | `replay_auto_trigger_scan_interval_seconds` | `1800`     | 回放自动触发扫描周期（秒）；默认 30 分钟，取号走 Redis `SET NX`，故意放长以压低快手接口与看门狗开销                                             |
