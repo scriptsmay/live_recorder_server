@@ -932,7 +932,7 @@ curl -X DELETE http://127.0.0.1:1123/api/recording_files/missing
 
 ### GET /api/settings
 
-查询所有全局设置项。
+查询所有全局设置项。特殊项 `ai_analysis_api_key` 只返回脱敏串（露尾 4 位，如 `****3456`）或空串，不返回明文或密文。
 
 **示例：**
 
@@ -955,7 +955,7 @@ curl http://127.0.0.1:1123/api/settings
 
 ### PUT /api/settings/:key
 
-更新指定设置项的值。
+更新指定设置项的值。对 `ai_analysis_api_key` 有特殊语义：值为空串/纯空格时不修改已有值；非空值加密后写入（AES-256-GCM）；主密钥 `SECRET_ENCRYPTION_KEY` 缺失或格式非法时返回 400；成功响应不回显密文。
 
 **请求体：**
 
@@ -1479,8 +1479,7 @@ curl -X POST http://127.0.0.1:1123/api/danmaku/batch \
 
 对快手会话的弹幕 JSONL 做确定性统计高光检测 + LLM 语义总结，产出自包含 HTML/JSON 报告
 （`VIDEO_DOWNLOAD_DIR/danmaku_analysis/{sessionId}.html|.json`）。
-LLM API Key 只走环境变量 `AI_ANALYSIS_API_KEY`（不入库、不进前端、不落日志）；
-缺 key 或全链失败时自动降级为纯统计报告。
+LLM API Key 由设置页双状态输入框配置（settings 表 `ai_analysis_api_key`，AES-256-GCM 密文入库，GET 脱敏展示），页面未配置时回落到环境变量 `AI_ANALYSIS_API_KEY`；明文不落日志/不进 API 响应。缺 key、解密失败或全链失败时自动降级为纯统计报告。
 
 ### GET /api/danmaku-analysis
 

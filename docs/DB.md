@@ -369,7 +369,8 @@ KV 结构的全局配置表。
 | `ai_analysis_enabled`             | `false`               | AI 弹幕分析总开关（v1.13.0）                                                                                                                   |
 | `ai_analysis_auto_enabled`        | `false`               | 下播自动分析开关（总开关开启后生效）                                                                                                           |
 | `ai_analysis_notify_enabled`      | `true`                | 分析完成通知开关                                                                                                                               |
-| `ai_analysis_base_url`            | ``                    | LiteLLM OpenAI 兼容端点，默认空 = 不启用 LLM（仅出统计报告）；在设置页填入自己的端点后生效；API Key 只走环境变量 `AI_ANALYSIS_API_KEY`，不入库 |
+| `ai_analysis_base_url`            | ``                    | LiteLLM OpenAI 兼容端点，默认空 = 不启用 LLM（仅出统计报告）；在设置页填入自己的端点后生效 |
+| `ai_analysis_api_key`             | ``                    | LiteLLM API Key 密文（AES-256-GCM，`v1:iv:tag:ciphertext`），由设置页单项 PUT 写入；空串 = 未配置，读取时优先于环境变量 `AI_ANALYSIS_API_KEY`；GET 只返回脱敏串 |
 | `ai_analysis_model`               | `deepseek-v4.1-flash` | 分析主模型，失败自动回退备用链（`AI_ANALYSIS_FALLBACK_MODELS` 可覆盖）                                                                         |
 
 **v1.8.0 已删除的设置键**（启动迁移 `DELETE FROM settings` 自动清理，无需人工干预）：
