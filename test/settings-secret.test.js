@@ -71,6 +71,26 @@ describe('settings 路由 API Key 脱敏读写', () => {
     expect(pool.query).not.toHaveBeenCalled();
   });
 
+  test('显式 clear=true 清除页面 Key，响应不再返回脱敏串', async () => {
+    pool.query.mockResolvedValueOnce({ rows: [] });
+
+    const res = await request(app).put(`/api/settings/${SECRET_KEY}`).send({ clear: true });
+
+    expect(res.status).toBe(200);
+    expect(res.body.data).toEqual({ key: SECRET_KEY, cleared: true, masked: '' });
+    expect(pool.query).toHaveBeenCalledWith('DELETE FROM settings WHERE key = $1', [SECRET_KEY]);
+  });
+
+  test('显式清除不需要主密钥，可用于主密钥轮换后的恢复', async () => {
+    delete process.env.SECRET_ENCRYPTION_KEY;
+    pool.query.mockResolvedValueOnce({ rows: [] });
+
+    const res = await request(app).put(`/api/settings/${SECRET_KEY}`).send({ clear: true });
+
+    expect(res.status).toBe(200);
+    expect(res.body.data.cleared).toBe(true);
+  });
+
   test('单项 PUT 传新值写入 v1 密文，解密后为明文', async () => {
     pool.query.mockResolvedValueOnce({ rows: [{ key: SECRET_KEY }] });
 

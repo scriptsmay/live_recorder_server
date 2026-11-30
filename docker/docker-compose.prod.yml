@@ -10,6 +10,8 @@ services:
     # APP_IMAGE 可整体覆盖镜像源（如国内镜像加速站），缺失时回退 ghcr.io。
     image: ${APP_IMAGE:-registry.cnb.cool/scriptsmay/live_recorder_server:${APP_VERSION:?APP_VERSION is required for prod}}
     environment:
+      # v1.15.0：API Key 加密主密钥。生产缺失时拒绝渲染，避免主容器启动后 crash-loop。
+      SECRET_ENCRYPTION_KEY: ${SECRET_ENCRYPTION_KEY:?SECRET_ENCRYPTION_KEY is required for prod}
       DANMAKU_ARCHIVE_DIR: ${DANMAKU_ARCHIVE_DIR:-/data/danmaku_archive}
       REMOTE_BROWSER_WS_ENDPOINT: ${REMOTE_BROWSER_WS_ENDPOINT:-}
       KUAISHOU_CHECKER_ENABLED: ${KUAISHOU_CHECKER_ENABLED:-true}

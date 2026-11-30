@@ -392,6 +392,21 @@ async function saveSecretKey() {
   }
 }
 
+async function clearSecretKey() {
+  secretSaving.value = true
+  try {
+    await apiPut(`/api/settings/${SECRET_KEY}`, { clear: true })
+    secretMasked.value = ''
+    secretDraft.value = ''
+    secretEditing.value = false
+    toast.success('API Key 已清除，将使用环境变量兜底')
+  } catch (err) {
+    toast.error(err instanceof ApiError ? err.message : 'API Key 清除失败')
+  } finally {
+    secretSaving.value = false
+  }
+}
+
 // ---- 未保存更改检测 ----
 function snapshot() {
   const snap: Record<string, string> = {}
@@ -734,7 +749,7 @@ onMounted(fetchSettings)
                   {{ secretMasked || '未配置' }}
                 </p>
                 <p class="mt-1 text-xs leading-relaxed text-gray-400">
-                  优先于环境变量；留空保存表示不修改；数据库中加密存储。
+                  优先于环境变量；留空保存表示不修改；数据库中加密存储。清除后恢复环境变量兜底。
                 </p>
               </div>
               <div class="w-full shrink-0 sm:w-[220px]">
@@ -762,6 +777,15 @@ onMounted(fetchSettings)
                   </button>
                 </div>
                 <div v-else class="space-y-2">
+                  <button
+                    v-if="secretMasked"
+                    type="button"
+                    :disabled="secretSaving"
+                    class="text-xs text-rose-600 hover:text-rose-700 disabled:opacity-50"
+                    @click="clearSecretKey"
+                  >
+                    清除已保存的 Key
+                  </button>
                   <input
                     v-model="secretDraft"
                     type="password"

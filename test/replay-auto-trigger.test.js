@@ -329,6 +329,72 @@ describe('ReplayAutoTrigger', () => {
     expect(ReplayService.syncRecords).not.toHaveBeenCalled();
   });
 
+  test('手动扫描与后台会话扫描互斥，不重复请求同一主播', async () => {
+    mockSettings();
+    mockDb({ sessions: [] });
+
+    let releaseBackground;
+    pool.query.mockImplementation(async (sql) => {
+      if (sql.includes("key = 'auto_trigger'")) {
+        await new Promise((resolve) => {
+          releaseBackground = resolve;
+        });
+      }
+      return { rows: [{ principal_id: PRINCIPAL }] };
+    });
+
+    ReplayAutoTrigger.scanSessionsInBackground();
+    await new Promise((resolve) => setImmediate(resolve));
+    const result = await ReplayAutoTrigger.scan({ ignoreInterval: true });
+
+    expect(result).toMatchObject({ skipped: 'running', scheduled: [] });
+    expect(ReplayService.syncRecords).not.toHaveBeenCalled();
+    releaseBackground();
+    await new Promise((resolve) => setImmediate(resolve));
+  });
+
+  test('手动扫描与后台定时扫描互斥', async () => {
+    mockSettings();
+    mockDb({ scheduled: [{ principal_id: 'p1', expr: '* * * * *' }] });
+
+    let releaseBackground;
+    ReplayService.syncRecords.mockImplementation(async () => {
+      await new Promise((resolve) => {
+        releaseBackground = resolve;
+      });
+      return { created: 0, updated: 0 };
+    });
+
+    ReplayAutoTrigger.scheduledTick();
+    await new Promise((resolve) => setImmediate(resolve));
+    await new Promise((resolve) => setImmediate(resolve));
+    const result = await ReplayAutoTrigger.scan({ ignoreInterval: true });
+
+    expect(result).toMatchObject({ skipped: 'running', scheduled: [] });
+    releaseBackground();
+    await new Promise((resolve) => setImmediate(resolve));
+  });
+
+  test('手动扫描异常后释放互斥锁，后台仍可继续扫描', async () => {
+    mockSettings();
+    mockDb({ sessions: [] });
+    pool.query.mockRejectedValueOnce(new Error('database unavailable'));
+
+    await expect(ReplayAutoTrigger.scan({ ignoreInterval: true })).rejects.toThrow('database unavailable');
+
+    ReplayAutoTrigger.scanSessionsInBackground();
+    await new Promise((resolve) => {
+      pool.query.mockImplementation(async (sql) => {
+        if (String(sql).includes("key = 'auto_trigger'")) resolve();
+        return { rows: [] };
+      });
+    });
+    const principalQueries = pool.query.mock.calls.filter((call) =>
+      String(call[0]).includes("WHERE key = 'auto_trigger' AND value = 'true'")
+    );
+    expect(principalQueries).toHaveLength(1);
+  });
+
   test('scanSessionsInBackground 是 fire-and-forget：会话扫描异常不外抛', async () => {
     mockSettings();
     mockDb({ sessions: [session] });
@@ -429,6 +495,43 @@ describe('ReplayAutoTrigger', () => {
   });
 });
 
+describe('ReplayAutoTrigger HTTP 手动扫描入口', () => {
+  const express = require('express');
+  const request = require('supertest');
+
+  function createApp() {
+    const app = express();
+    app.use(express.json());
+    app.use('/api', require('../server/router/replay'));
+    return app;
+  }
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+    ReplayAutoTrigger._internals.resetRunning();
+    ReplayAutoTrigger._internals.resetCache();
+    mockSettings({ replay_auto_trigger_enabled: 'false' });
+  });
+
+  test('总开关关闭时返回 disabled，不执行外部同步', async () => {
+    const res = await request(createApp()).post('/api/replay/auto-trigger/scan').send({});
+
+    expect(res.status).toBe(200);
+    expect(res.body.data).toEqual({ skipped: 'disabled' });
+    expect(ReplayService.syncRecords).not.toHaveBeenCalled();
+  });
+
+  test('扫描异常返回 500，而不是未处理 Promise rejection', async () => {
+    mockSettings();
+    DataService.getSetting.mockRejectedValueOnce(new Error('settings unavailable'));
+
+    const res = await request(createApp()).post('/api/replay/auto-trigger/scan').send({});
+
+    expect(res.status).toBe(500);
+    expect(res.body).toEqual({ status: 'Error', message: 'settings unavailable' });
+  });
+});
+
 describe('ReplayAutoTrigger 定时拉取（cron 模式）', () => {
   const SCHEDULED = [{ principal_id: 'jvhao', expr: '30 6 * * *' }];
 
@@ -503,6 +606,34 @@ describe('ReplayAutoTrigger 定时拉取（cron 模式）', () => {
     expect(result.scheduled).toHaveLength(4);
     expect(result.scheduled.every((item) => item.mode === 'scheduled')).toBe(true);
     expect(ReplayService.syncRecords).toHaveBeenCalledTimes(4);
+  });
+
+  test('前一主播同步跨过分钟边界时，后一主播仍按实际分钟触发', async () => {
+    mockSettings();
+    const scheduled = [
+      { principal_id: 'a', expr: '* * * * *' },
+      { principal_id: 'b', expr: '1 6 * * *' },
+    ];
+    pool.query.mockImplementation(async (sql) => {
+      if (sql.includes('FROM replay_settings')) {
+        return { rows: scheduled.map((s) => ({ principal_id: s.principal_id, value: s.expr })) };
+      }
+      if (sql.includes('FROM rooms')) return { rows: [] };
+      return { rows: [] };
+    });
+
+    // 06:00:00 开始本轮，a 的外网同步在 06:01:05 才完成；b 必须在 06:01 命中。
+    jest.useFakeTimers().setSystemTime(new Date(2026, 0, 5, 6, 0, 0, 0));
+    ReplayService.syncRecords.mockImplementationOnce(async () => {
+      jest.setSystemTime(new Date(2026, 0, 5, 6, 1, 5, 0));
+      return { created: 0, updated: 0 };
+    });
+
+    const result = await ReplayAutoTrigger.scan({ ignoreInterval: true });
+
+    expect(result.scheduled[1]).toMatchObject({ principal_id: 'b', mode: 'scheduled', enqueued: 2 });
+    expect(ReplayService.syncRecords).toHaveBeenCalledWith({ principal_id: 'b', count: 3 });
+    jest.useRealTimers();
   });
 
   test('cron 命中：同步 + 按主播 max_count_per_run 入队，无需录制会话', async () => {

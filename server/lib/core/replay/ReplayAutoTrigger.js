@@ -456,16 +456,16 @@ async function runScheduledPrincipal(principalId, cronExpr, config, now = new Da
  * 若放在锁后面，06:30 的 cron 会因 06:12 取号而整分钟被跳过。每个主播靠
  * `replay:auto-trigger:scheduled:{principal}:{分钟}` 自己保证一分钟一次。
  */
-async function runScheduledPass(config, now = new Date()) {
+async function runScheduledPass(config, now = null) {
   const scheduled = await listScheduledPrincipals();
   if (!scheduled.length) return [];
   const results = [];
-  // 定时模式必须逐个判定所有配置了 cron 的主播：cron 是分钟级，这一拍不判就可能整分钟错过。
-  // 真正的限流靠 `replay:auto-trigger:scheduled:{principal}:{分钟}` 的 SET NX 分钟锁
-  // 与串行 await 完成，不能在这里按 MAX_PRINCIPALS_PER_SCAN 截断（那会让第 4 个及以后的主播永远不触发）。
+  // 默认每个主播独立取当前时间：前一个主播的 syncRecords 可能跨过分钟边界，
+  // 共用整轮开始时间会令后续主播错过自己的 cron 窗口。
+  // 手动入口仍可传固定 now，便于在不等待真实分钟的情况下联调。
   for (const item of scheduled) {
     try {
-      results.push(await runScheduledPrincipal(item.principal_id, item.expr, config, now));
+      results.push(await runScheduledPrincipal(item.principal_id, item.expr, config, now || new Date()));
     } catch (err) {
       log.error(`[回放自动触发] principal=${item.principal_id} 定时拉取异常: ${err.message}`);
       results.push({ principal_id: item.principal_id, skipped: 'error', mode: 'scheduled', error: err.message });
@@ -507,14 +507,22 @@ async function scanSessions(config, { ignoreInterval = false } = {}) {
  *
  * 返回每主播的处理结果，方便手动触发时直接看到判定原因。
  */
-async function scan({ ignoreInterval = false, now = new Date() } = {}) {
-  const config = await readConfig();
-  if (!config.enabled) return { skipped: 'disabled' };
-  if (!config.replayEnabled) return { skipped: 'replay_disabled' };
+async function scan({ ignoreInterval = false, now = null } = {}) {
+  if (scheduledRunning || sessionRunning) return { skipped: 'running', principals: [], scheduled: [] };
+  scheduledRunning = true;
+  sessionRunning = true;
+  try {
+    const config = await readConfig();
+    if (!config.enabled) return { skipped: 'disabled' };
+    if (!config.replayEnabled) return { skipped: 'replay_disabled' };
 
-  const scheduled = await runScheduledPass(config, now);
-  const session = await scanSessions(config, { ignoreInterval });
-  return { principals: session.principals, skipped: session.skipped, scheduled };
+    const scheduled = await runScheduledPass(config, now);
+    const session = await scanSessions(config, { ignoreInterval });
+    return { principals: session.principals, skipped: session.skipped, scheduled };
+  } finally {
+    scheduledRunning = false;
+    sessionRunning = false;
+  }
 }
 
 async function runScheduledPassGuarded() {

@@ -36,8 +36,14 @@ router.get('/settings', async (req, res) => {
 router.put('/settings/:key', async (req, res) => {
   try {
     const { key } = req.params;
-    const { value } = req.body;
+    const { value, clear } = req.body;
     const isSecret = key === SECRET_SETTING_KEY;
+    if (isSecret && clear === true) {
+      // 显式清除与空值不改写分开：撤销页面 Key 后恢复 AI_ANALYSIS_API_KEY env 兜底。
+      // 清除不依赖主密钥，避免主密钥轮换后旧密文无法通过 UI 移除。
+      await pool.query('DELETE FROM settings WHERE key = $1', [key]);
+      return res.json({ status: 'ok', data: { key, cleared: true, masked: '' } });
+    }
     if (isSecret) {
       if (typeof value !== 'string' || !value.trim()) {
         return res.json({ status: 'ok', data: { key, unchanged: true } });

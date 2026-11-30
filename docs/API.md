@@ -955,7 +955,7 @@ curl http://127.0.0.1:1123/api/settings
 
 ### PUT /api/settings/:key
 
-更新指定设置项的值。对 `ai_analysis_api_key` 有特殊语义：值为空串/纯空格时不修改已有值；非空值加密后写入（AES-256-GCM）；主密钥 `SECRET_ENCRYPTION_KEY` 缺失或格式非法时返回 400；成功响应不回显密文。
+更新指定设置项的值。对 `ai_analysis_api_key` 有特殊语义：值为空串/纯空格时不修改已有值；非空值加密后写入（AES-256-GCM）；主密钥 `SECRET_ENCRYPTION_KEY` 缺失或格式非法时返回 400；成功响应不回显密文。显式传 `{ "clear": true }` 删除页面保存的 Key，恢复环境变量 `AI_ANALYSIS_API_KEY` 兜底；清除不要求旧主密钥仍可用，也不接受其他设置键的清除请求。
 
 **请求体：**
 
@@ -1563,7 +1563,7 @@ LLM API Key 由设置页双状态输入框配置（settings 表 `ai_analysis_api
 
 ### POST /api/replay/auto-trigger/scan
 
-手动扫一轮「回放自动触发」（v1.15.0，会话模式 + 定时模式都会判定）。跳过会话模式的扫描周期取号（`replay_auto_trigger_scan_interval_seconds`），但仍受全局总开关 `replay_auto_trigger_enabled` 约束——总开关关闭时返回 `{"skipped":"disabled"}`，这是不发版一键停机的入口。响应逐个主播给出判定原因（会话模式：`no_room` / `live` / `no_session` / `sync_error` / `nothing_to_do` / 入队计数；定时模式在 `scheduled` 数组里给出 `not_due` / `already_ran` / `live` / `sync_error` / 入队计数），便于定位是哪一环没命中。
+手动扫一轮「回放自动触发」（v1.15.0，会话模式 + 定时模式都会判定）。跳过会话模式的扫描周期取号（`replay_auto_trigger_scan_interval_seconds`），但仍受全局总开关 `replay_auto_trigger_enabled` 约束——总开关关闭时返回 `{"skipped":"disabled"}`，这是不发版一键停机的入口。若看门狗已有任一种扫描运行中，返回 `{"skipped":"running"}`，不并发调用外部接口。响应逐个主播给出判定原因（会话模式：`no_room` / `live` / `no_session` / `sync_error` / `nothing_to_do` / 入队计数；定时模式在 `scheduled` 数组里给出 `not_due` / `already_ran` / `live` / `sync_error` / 入队计数），便于定位是哪一环没命中。
 
 **响应示例：**
 

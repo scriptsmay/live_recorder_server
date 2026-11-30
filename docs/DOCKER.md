@@ -97,12 +97,15 @@ v1.8.2 起主容器 entrypoint 会用镜像内 `/app/scripts.image` 刷新 `/app
 
 ## .env 配置参考
 
-参考根目录 `.env.example` 了解所有可配置变量。生产必填变量（缺失会导致 compose 直接报错）：
+参考根目录 `.env.example` 了解所有可配置变量。生产必填变量：
 
-- `APP_VERSION` —— 镜像版本号
-- `EXTERNAL_NETWORK_NAME` —— 外部 docker 网络名
+- `APP_VERSION` —— 镜像版本号，缺失时 Compose 拒绝渲染
+- `EXTERNAL_NETWORK_NAME` —— 外部 docker 网络名，缺失时 Compose 拒绝渲染
+- `SECRET_ENCRYPTION_KEY` —— API Key 加密主密钥，64 位十六进制，缺失时 Compose 拒绝渲染；用 `openssl rand -hex 32` 生成
 
-其他重要配置项见 `.env.example` 中的分组注释。
+`SECRET_ENCRYPTION_KEY` 由 Compose 显式注入主容器。只在 `.env` 写入而未同步 Compose `environment:` 不会让容器获得该变量。升级前可用生产三文件组合执行 `docker compose ... config --format json`，确认主服务 `environment.SECRET_ENCRYPTION_KEY` 已存在；不要把渲染输出或密钥值提交到仓库。
+
+主密钥应持久保存。更换后数据库中的 API Key 密文无法解密，需在「设置 → 智能功能 → LLM API Key」重新填写，或点「清除已保存的 Key」恢复 `AI_ANALYSIS_API_KEY` 环境变量兜底。清除操作不要求旧主密钥仍可用。
 
 ## biliup 配置
 

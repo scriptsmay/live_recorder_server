@@ -64,6 +64,7 @@ const EXPECTED_APIS = [
   { method: 'GET', path: '/replay/principals/:principalId/records' },
   { method: 'GET', path: '/replay/records/:id' },
   { method: 'POST', path: '/replay/records/sync' },
+  { method: 'POST', path: '/replay/auto-trigger/scan' },
   { method: 'POST', path: '/replay/records/mark-completed' },
   { method: 'POST', path: '/replay/records/:id/actions/:action' },
   { method: 'POST', path: '/replay/records/:id/cancel' },
