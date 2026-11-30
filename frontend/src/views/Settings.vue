@@ -197,7 +197,7 @@ const settingGroups: SettingGroup[] = [
       {
         key: 'ai_analysis_base_url',
         label: 'LiteLLM Base URL',
-        desc: 'OpenAI 兼容端点，形如 https://xxx/v1；API Key 只走环境变量 AI_ANALYSIS_API_KEY，不入库',
+        desc: 'OpenAI 兼容端点，形如 https://xxx/v1；API Key 在下方单独配置（页面配置优先于环境变量，密文入库）',
         type: 'text',
       },
       {
@@ -366,6 +366,37 @@ function setToggle(key: string, val: boolean) {
   settingsMap[key] = val ? 'true' : 'false'
 }
 
+// ---- AI API Key（双状态输入，独立于 settingGroups 全量保存） ----
+const SECRET_KEY = 'ai_analysis_api_key'
+const secretEditing = ref(false)
+const secretDraft = ref('')
+const secretMasked = ref('')
+const secretSaving = ref(false)
+
+function cancelSecretEdit() {
+  secretDraft.value = ''
+  secretEditing.value = false
+}
+
+async function saveSecretKey() {
+  if (!secretDraft.value.trim()) {
+    secretEditing.value = false
+    return
+  }
+  secretSaving.value = true
+  try {
+    await apiPut(`/api/settings/${SECRET_KEY}`, { value: secretDraft.value })
+    secretDraft.value = ''
+    secretEditing.value = false
+    await fetchSettings()
+    toast.success('API Key 已保存')
+  } catch (err) {
+    toast.error(err instanceof ApiError ? err.message : 'API Key 保存失败')
+  } finally {
+    secretSaving.value = false
+  }
+}
+
 // ---- 未保存更改检测 ----
 function snapshot() {
   const snap: Record<string, string> = {}
@@ -404,6 +435,7 @@ async function fetchSettings() {
       })
     }
     savedSnapshot.value = snapshot()
+    secretMasked.value = settingsMap[SECRET_KEY] || ''
   } catch (err) {
     loadError.value = err instanceof ApiError ? err.message : '加载设置失败'
     toast.error(loadError.value)
@@ -629,7 +661,9 @@ onMounted(fetchSettings)
             </span>
             <div>
               <h2 class="text-sm font-semibold text-gray-900">{{ group.title }}</h2>
-              <p class="text-xs text-gray-400">{{ group.items.length }} 项配置</p>
+              <p class="text-xs text-gray-400">
+                {{ group.items.length + (group.title === '智能功能' ? 1 : 0) }} 项配置
+              </p>
             </div>
           </div>
 
@@ -691,6 +725,73 @@ onMounted(fetchSettings)
                   class="w-full rounded-lg border border-gray-300 bg-white px-3 py-2 text-sm text-gray-900 outline-none transition-all focus:border-brand-500 focus:ring-2 focus:ring-brand-500/60"
                   :placeholder="item.label"
                 />
+              </div>
+            </div>
+
+            <!-- AI API Key：双状态输入，独立于全量保存 -->
+            <div
+              v-if="group.title === '智能功能'"
+              class="flex flex-col gap-2 py-4 sm:flex-row sm:items-center sm:justify-between sm:gap-6"
+            >
+              <div class="min-w-0 sm:max-w-[60%]">
+                <label class="block text-sm font-medium text-gray-800">LiteLLM API Key</label>
+                <p class="mt-1 text-xs leading-relaxed text-gray-400">
+                  {{ secretMasked || '未配置' }}
+                </p>
+                <p class="mt-1 text-xs leading-relaxed text-gray-400">
+                  优先于环境变量；留空保存表示不修改；数据库中加密存储。
+                </p>
+              </div>
+              <div class="w-full shrink-0 sm:w-[220px]">
+                <div v-if="!secretEditing" class="flex sm:justify-end">
+                  <button
+                    type="button"
+                    aria-label="编辑 API Key"
+                    title="编辑 API Key"
+                    class="inline-flex h-9 w-9 items-center justify-center rounded-lg border border-gray-300 text-gray-600 transition-colors hover:border-brand-500 hover:text-brand-600"
+                    @click="secretEditing = true"
+                  >
+                    <svg
+                      class="h-4 w-4"
+                      fill="none"
+                      stroke="currentColor"
+                      stroke-width="1.8"
+                      viewBox="0 0 24 24"
+                    >
+                      <path
+                        stroke-linecap="round"
+                        stroke-linejoin="round"
+                        d="m16.862 4.487 1.687-1.688a1.875 1.875 0 1 1 2.652 2.652L10.582 16.07a4.5 4.5 0 0 1-1.897 1.13L6 18l.8-2.685a4.5 4.5 0 0 1 1.13-1.897l8.932-8.931Z"
+                      />
+                    </svg>
+                  </button>
+                </div>
+                <div v-else class="space-y-2">
+                  <input
+                    v-model="secretDraft"
+                    type="password"
+                    placeholder="留空则不修改"
+                    autocomplete="new-password"
+                    class="w-full rounded-lg border border-gray-300 bg-white px-3 py-2 text-sm text-gray-900 outline-none transition-all focus:border-brand-500 focus:ring-2 focus:ring-brand-500/60"
+                  />
+                  <div class="flex justify-end gap-2">
+                    <button
+                      type="button"
+                      class="px-2.5 py-1.5 text-xs text-gray-600 border border-gray-300 rounded-lg hover:bg-gray-50 transition-colors"
+                      @click="cancelSecretEdit"
+                    >
+                      取消
+                    </button>
+                    <button
+                      type="button"
+                      :disabled="secretSaving || !secretDraft.trim()"
+                      class="px-2.5 py-1.5 text-xs text-white bg-brand-600 rounded-lg hover:bg-brand-700 disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
+                      @click="saveSecretKey"
+                    >
+                      {{ secretSaving ? '保存中...' : '保存' }}
+                    </button>
+                  </div>
+                </div>
               </div>
             </div>
           </div>
