@@ -84,6 +84,8 @@ describe('settings 路由 API Key 脱敏读写', () => {
     const { decryptSecret } = require('../server/lib/utils/secret-crypto');
     expect(decryptSecret(cipher)).toBe('sk-new');
     expect(cipher).not.toContain('sk-new');
+    // 响应只回脱敏串，供前端局部更新，避免重新拉全量设置覆盖未保存编辑
+    expect(res.body.data).toEqual({ key: SECRET_KEY, masked: '****-new' });
   });
 
   test('单项 PUT 主密钥无效时返回 400，不写库', async () => {

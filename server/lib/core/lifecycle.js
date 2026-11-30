@@ -11,10 +11,16 @@ const { ensureAdminCredentials } = require('./auth-init');
 const { getAccessLogStream, getServerLogStream } = require('./logger');
 const LogCleanupService = require('../../services/LogCleanupService');
 const hlsCleanupService = require('../../services/HLSCleanupService');
+const { validateMasterKey } = require('../../lib/utils/secret-crypto');
 
 const logCleanupService = new LogCleanupService();
 
 async function bootstrap(app, port) {
+  const keyCheck = validateMasterKey();
+  if (!keyCheck.ok) {
+    console.error('[启动失败] SECRET_ENCRYPTION_KEY 未配置或格式非法（需 64 位 hex，可用 openssl rand -hex 32 生成）');
+    process.exit(1);
+  }
   try {
     await migrate();
     await ensureAdminCredentials();

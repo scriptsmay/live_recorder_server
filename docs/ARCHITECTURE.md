@@ -185,7 +185,7 @@ VIDEO_DOWNLOAD_DIR/
 
 **关键设计决策**：
 
-- **API Key 页面配置优先**：base_url/model 走 settings 表；Key 由设置页双状态输入框单项 PUT 写入 `ai_analysis_api_key`（AES-256-GCM 密文，模块 `server/lib/utils/secret-crypto.js`，主密钥 `SECRET_ENCRYPTION_KEY` 必填 64 位 hex）；GET 只返回脱敏串、留空 PUT 表示不修改、全量 PUT 跳过该键；运行时读取顺序为「页面解密值 > 环境变量 `AI_ANALYSIS_API_KEY` > 空」，解密失败跳过 LLM；Key 明文绝不落库/落日志/进 API 响应
+- **API Key 页面配置优先**：base_url/model 走 settings 表；Key 由设置页双状态输入框单项 PUT 写入 `ai_analysis_api_key`（AES-256-GCM 密文，模块 `server/lib/utils/secret-crypto.js`，主密钥 `SECRET_ENCRYPTION_KEY` 必填 64 位 hex）；GET 只返回脱敏串、留空 PUT 表示不修改、全量 PUT 跳过该键；运行时读取顺序为「页面解密值 > 环境变量 `AI_ANALYSIS_API_KEY` > 空」，解密失败跳过 LLM；Key 明文绝不落库/落日志/进 API 响应。注意：生产环境遗留的 `AI_ANALYSIS_API_BASE` / `AI_ANALYSIS_MODEL` 环境变量代码不读取（base/model 实际来自 settings 表），可在下次调整 env 时清理
 - 报告读取端点由数字 sessionId 经 `getDanmakuAnalysisHtmlPath()` 唯一推导，不信任库内 `report_path` 列（对齐路径唯一推导惯例）
 - **报告排版**：`danmaku_analysis/{sid}.html` 为自包含静态 HTML（零 JS 零外链），采用人话化排版（整场总结与氛围标签、四项概览卡、高光时间轴、表情与刷屏词独立分桶、原生 details 折叠专家指标与密度曲线），结合 LLM 语义标签（氛围/昵称/关心的事）展现
 - 轻量原则：不引入 Redis 队列/chokidar，进程内 Promise 池即可；watchdog 崩溃遗留的 `running` 僵尸行只会永久挡住该场自动重算，人工 force 可解

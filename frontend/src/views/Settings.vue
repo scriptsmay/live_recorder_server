@@ -385,10 +385,12 @@ async function saveSecretKey() {
   }
   secretSaving.value = true
   try {
-    await apiPut(`/api/settings/${SECRET_KEY}`, { value: secretDraft.value })
+    const res = await apiPut<{ key: string; masked: string }>(`/api/settings/${SECRET_KEY}`, {
+      value: secretDraft.value,
+    })
+    secretMasked.value = res.data?.masked || ''
     secretDraft.value = ''
     secretEditing.value = false
-    await fetchSettings()
     toast.success('API Key 已保存')
   } catch (err) {
     toast.error(err instanceof ApiError ? err.message : 'API Key 保存失败')

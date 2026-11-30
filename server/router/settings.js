@@ -59,7 +59,7 @@ router.put('/settings/:key', async (req, res) => {
     }
 
     if (isSecret) {
-      res.json({ status: 'ok', data: { key } });
+      res.json({ status: 'ok', data: { key, masked: maskSecret(value) } });
     } else {
       res.json({ status: 'ok', data: result.rows[0] });
     }

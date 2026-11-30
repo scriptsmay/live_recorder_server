@@ -909,6 +909,7 @@ class DanmakuAnalysisService {
         if (apiKey === null) {
           apiKey = '';
           decryptFailed = true;
+          console.warn('[danmaku-analysis] 页面配置的 AI API Key 解密失败，跳过 LLM');
         }
       }
       if (!apiKey && !decryptFailed) apiKey = config.AI_ANALYSIS_API_KEY;
