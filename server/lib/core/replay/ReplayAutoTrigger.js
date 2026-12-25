@@ -38,6 +38,10 @@
  * - DB：`ReplayService.upsertRecord` 的 `ON CONFLICT (principal_id, replay_id)`；
  * - 入队：`replay:queued:record:{id}` 的 `SET NX EX 24h`；
  * - 状态：窗口内只挑 `ENQUEUE_STATUSES` 的记录，`completed/backed_up` 不会重复入队。
+ *
+ * 同步失败告警：连续失败 `FAIL_NOTIFY_THRESHOLD` 轮才推送（单轮自愈抖动不打扰），
+ * 成功一轮把计数清零并在已告警过时补一条「已恢复」；
+ * 详见 `recordSyncFailure` / `recordSyncSuccess`。
  */
 
 const pool = require('../../../db/index');
@@ -52,6 +56,12 @@ const log = createModuleLogger('replay-auto-trigger');
 const SCAN_LOCK_KEY = 'replay:auto-trigger:scan-lock';
 const FAIL_NOTIFY_KEY_PREFIX = 'replay:auto-trigger:fail-notify:';
 const FAIL_NOTIFY_TTL_SECONDS = 6 * 60 * 60;
+// 连续失败计数：同一故障持续期内的「同一故障还在」判据，见 recordSyncFailure
+const FAIL_STREAK_KEY_PREFIX = 'replay:auto-trigger:fail-streak:';
+// 连续失败计数在没有新失败、也没有成功时自动过期（主播被关掉开关 / 删掉配置后自然清零）
+const FAIL_STREAK_TTL_SECONDS = 24 * 60 * 60;
+// 连续失败达到该轮数才推送告警：单轮抖动（快手偶发返回风控页等）此前会直接打扰用户
+const FAIL_NOTIFY_THRESHOLD = 2;
 const LIVE_STATUS_KEY_PREFIX = 'polling:live_status:';
 const LIVE_STATUS_FRESH_MS = 3 * 60 * 1000;
 const SCHEDULED_LOCK_PREFIX = 'replay:auto-trigger:scheduled:';
@@ -300,13 +310,128 @@ async function listWindowRecords(principalId, session, nextSessionStart) {
   return result.rows;
 }
 
-async function notifySyncFailureOnce(principalId, message) {
-  const key = `${FAIL_NOTIFY_KEY_PREFIX}${principalId}`;
-  const acquired = await redis.set(key, '1', { NX: true, EX: FAIL_NOTIFY_TTL_SECONDS }).catch(() => null);
-  if (!acquired) return;
+/**
+ * 同步失败：累计「连续失败轮数」，达到 `FAIL_NOTIFY_THRESHOLD` 才推送告警。
+ *
+ * 「连续」的边界是**一轮成功**：两次失败之间只要有一次同步成功，计数就归零，
+ * 因此间隔数小时的偶发单轮抖动永远攒不成告警（v1.15.0 是每轮都推，凌晨那类自愈抖动会打扰人）。
+ *
+ * 同一段故障持续期间仍由原有的 `replay:auto-trigger:fail-notify:{principal}`
+ * 6 小时 `SET NX` 去重（不新增限频维度）；`recordSyncSuccess` 会在恢复时删掉该键，
+ * 使「恢复后再次失败」能重新告警而不是被上一段故障的键抑制。
+ *
+ * Redis 不可用时（取号处已 fail-closed，正常巡检根本走不到这里，只有手动扫描入口这类
+ * 窄路径会到）**不静默吞掉故障**：去重能力丧失，就降级为「无去重直接推送一次」，
+ * 因为 `notify.send` 只依赖 DB + HTTP，不需要 Redis。
+ *
+ * @returns {Promise<{streak: number|null, notified: boolean}>}
+ */
+async function recordSyncFailure(principalId, message) {
+  let streak = null;
+  try {
+    const streakKey = `${FAIL_STREAK_KEY_PREFIX}${principalId}`;
+    streak = Number(await redis.incr(streakKey));
+    // 每次失败都刷新 TTL：计数只在「超过 24 小时既没有失败也没有成功」时才自然过期。
+    // TTL 刷新失败不影响本轮判定，单独 catch，避免把已经数到的轮数一起丢掉。
+    await redis.expire(streakKey, FAIL_STREAK_TTL_SECONDS).catch(() => {});
+  } catch (err) {
+    log.warn(`[回放自动触发] principal=${principalId} 连续失败计数不可用（Redis）: ${err.message}`);
+    streak = null;
+  }
+
+  if (streak !== null && streak < FAIL_NOTIFY_THRESHOLD) {
+    log.warn(
+      `[回放自动触发] principal=${principalId} 连续第 ${streak} 轮同步失败，未达 ${FAIL_NOTIFY_THRESHOLD} 轮告警阈值: ${message}`
+    );
+    return { streak, notified: false };
+  }
+
+  const notifyKey = `${FAIL_NOTIFY_KEY_PREFIX}${principalId}`;
+  // 「去重键已存在」与「Redis 抛错」必须分开：后者是去重能力丧失，不是「在去重窗口内」，
+  // 混为一谈会把 Redis 故障静默吞掉并留下误导性日志（不能把真实故障当已去重丢弃）
+  let dedupState = 'acquired';
+  try {
+    const acquired = await redis.set(notifyKey, String(streak ?? FAIL_NOTIFY_THRESHOLD), {
+      NX: true,
+      EX: FAIL_NOTIFY_TTL_SECONDS,
+    });
+    if (!acquired) dedupState = 'suppressed';
+  } catch (err) {
+    dedupState = 'no-dedup';
+    log.warn(
+      `[回放自动触发] principal=${principalId} 失败告警去重键不可用（Redis），本轮改为无去重直接推送: ${err.message}`
+    );
+  }
+
+  if (dedupState === 'suppressed') {
+    log.info(
+      `[回放自动触发] principal=${principalId} 同步失败告警仍在 ${FAIL_NOTIFY_TTL_SECONDS / 3600} 小时去重窗口内，跳过推送`
+    );
+    return { streak, notified: false };
+  }
+
+  const streakLine = streak === null ? '' : `连续失败：${streak} 轮\n`;
+  log.warn(`[回放自动触发] principal=${principalId} 同步失败已告警（连续 ${streak ?? '未知'} 轮）: ${message}`);
   await notify
-    .send('replay_auto_trigger_failed', '⚠️ 回放自动触发同步失败', `主播：${principalId}\n原因：${message}`)
+    .send(
+      'replay_auto_trigger_failed',
+      '⚠️ 回放自动触发同步失败',
+      `主播：${principalId}\n${streakLine}原因：${message}`
+    )
     .catch(() => {});
+  return { streak, notified: true };
+}
+
+/**
+ * 同步成功：清零连续失败计数；若此前已经推送过失败告警（计数达阈值），补一条「已恢复」。
+ *
+ * 两处并发/时序细节：
+ *
+ * 1. **「是否告过警」与「谁来推恢复」用同一次原子 `DEL` 决定**：`DEL` 的返回值同时回答
+ *    「这段故障的计数还在吗」和「我是并发里唯一拿到它的那次成功吗」。会话模式与定时模式
+ *    可能同拍跑同一主播（各自独立守卫允许并发），只靠 `GET` 判断会让两条路径各推一条
+ *    「已恢复」；失败告警有 `SET NX` 去重，恢复通知也得有。
+ * 2. **去重键无条件删除**：否则「恢复 → 再失败」会被上一段故障留下的键抑制，
+ *    表现为「同一故障恢复后重犯却不再告警」，而这条正是需求点名要避免的时序。
+ *
+ * 读计数失败（Redis 抖动）不提前返回：计数照样清零，否则「失败 → 成功 → 失败」会被当成
+ * 连续两轮，且上一段故障的去重键会一直残留。
+ *
+ * @returns {Promise<{streak: number, recovered: boolean}>}
+ */
+async function recordSyncSuccess(principalId) {
+  const streakKey = `${FAIL_STREAK_KEY_PREFIX}${principalId}`;
+  const notifyKey = `${FAIL_NOTIFY_KEY_PREFIX}${principalId}`;
+
+  let streak = 0;
+  try {
+    streak = Number.parseInt(await redis.get(streakKey), 10) || 0;
+  } catch (err) {
+    log.warn(`[回放自动触发] principal=${principalId} 读取连续失败计数失败: ${err.message}`);
+  }
+
+  let claimed = 0;
+  try {
+    claimed = Number(await redis.del(streakKey));
+  } catch (err) {
+    log.warn(`[回放自动触发] principal=${principalId} 删除连续失败计数失败: ${err.message}`);
+  }
+
+  await redis.del(notifyKey).catch(() => {});
+
+  if (streak < FAIL_NOTIFY_THRESHOLD || claimed <= 0) return { streak, recovered: false };
+
+  const streakLine = `连续失败：${streak} 轮\n`;
+  log.info(`[回放自动触发] principal=${principalId} 同步已恢复（连续失败 ${streak} 轮）`);
+  await notify
+    .send(
+      'replay_auto_trigger_recovered',
+      '✅ 回放自动触发同步已恢复',
+      `主播：${principalId}\n${streakLine}本次已恢复正常，后续新故障会重新告警`
+    )
+    .catch(() => {});
+
+  return { streak, recovered: true };
 }
 
 /**
@@ -338,9 +463,10 @@ async function processPrincipal(principalId, config) {
     log.info(
       `[回放自动触发] principal=${principalId} 同步完成 created=${sync.created} updated=${sync.updated} count=${config.syncCount}`
     );
+    await recordSyncSuccess(principalId);
   } catch (err) {
     log.warn(`[回放自动触发] principal=${principalId} 同步失败: ${err.message}`);
-    await notifySyncFailureOnce(principalId, err.message);
+    await recordSyncFailure(principalId, err.message);
     return { principal_id: principalId, skipped: 'sync_error', error: err.message };
   }
 
@@ -425,9 +551,10 @@ async function runScheduledPrincipal(principalId, cronExpr, config, now = new Da
     log.info(
       `[回放自动触发] principal=${principalId} 定时拉取同步完成 created=${sync.created} updated=${sync.updated} count=${count}`
     );
+    await recordSyncSuccess(principalId);
   } catch (err) {
     log.warn(`[回放自动触发] principal=${principalId} 定时拉取同步失败: ${err.message}`);
-    await notifySyncFailureOnce(principalId, err.message);
+    await recordSyncFailure(principalId, err.message);
     return { principal_id: principalId, skipped: 'sync_error', mode: 'scheduled', error: err.message };
   }
 
@@ -589,6 +716,8 @@ module.exports = {
     isPrincipalLive,
     listRecentSessions,
     listWindowRecords,
+    recordSyncFailure,
+    recordSyncSuccess,
     processPrincipal,
     runScheduledPrincipal,
     runScheduledPass,

@@ -934,6 +934,30 @@ ReplayAutoTrigger.scanSessionsInBackground()（下播触发，30 分钟限频）
 
 扫描前提：全局 `replay_auto_trigger_enabled=true` 且 `replay_enabled` 不为 `false`；Redis 不可用时 fail-closed 跳过本轮（不取号、不打快手接口）。全局总开关在「全局设置 → 回放设置」页维护（开启后逐个主播配置生效）；主播级开关在「回放工具箱 → 主播 → 配置」页维护（`auto_trigger` 下播触发开 / `auto_trigger_schedule` 定时拉取 cron）。
 
+#### 同步失败告警：连续 2 轮 + 恢复通知
+
+快手 `playback/list` 偶发返回风控页 / 空结构（HTTP 200 但缺 `data.list`），下一轮往往自愈；每轮都推会把这种自愈抖动当成故障打扰人。因此同步失败告警按「连续失败轮数」判定：
+
+- **计数**：`replay:auto-trigger:fail-streak:{principal}` 用 `INCR` 累计，每次失败刷新 24 小时 TTL（超过 24 小时既无失败也无成功则自然过期）。计数按**主播**而不是按模式，会话模式与定时模式共用同一份。
+- **告警**：连续失败达 **2 轮**才推送 `replay_auto_trigger_failed`，且仍受原有 6 小时 `replay:auto-trigger:fail-notify:{principal}` `SET NX` 去重——同一段故障持续期间不会重复轰炸。
+- **恢复**：任一次同步成功即清零计数（保证「失败 → 成功 → 失败」不会被算成连续两轮）；若清零前计数已达阈值（即已告警过），补推一条 `replay_auto_trigger_recovered`，并**删除 6 小时去重键**——否则恢复后再次失败会被上一段故障留下的键抑制，表现为「重犯却不告警」。会话模式与定时模式可能几乎同时判定成功，恢复通知以「`DEL` 计数键拿到返回值」为原子闸门，两条并发成功只会推一条「已恢复」。
+- **Redis 不可用**：退化为 v1.15.0 行为（不计轮数，直接走 6 小时去重），不静默吞掉真实故障。
+
+失败的 `error` 里带「脱敏后的响应结构摘要」（见下一节），所以告警正文也能直接区分风控页 / 限流 / 接口改版。
+
+#### 回放列表响应摘要（脱敏）
+
+`KuaishouReplayClient.fetchLiveList` 的三个失败分支（HTTP 非 2xx / 响应非 JSON / JSON 结构不符）都会：
+
+1. 用 `console.warn` 打一行 `[KuaishouReplay] 回放列表响应异常 principal=...`（生产期由 `logger.js` 的 console 覆写镜像进 `server.log`）；
+2. 把同样的摘要拼进返回的 `error`，随 `获取回放列表失败: ...` 抛出，最终进入 `replay-auto-trigger.log` / `server.log` 与告警通知。
+
+摘要包含 HTTP 状态与 `statusText`、`content-type`、`bodyLen`（原始字节长度，风控页只有几百字节、正常列表几万字节，长度本身即判据）、JSON 结构（键名 + 值类型，最多两层，数组只报元素个数，如 `{data:{result:number,list:null}}`）以及截断到 300 字符的 body 前缀。
+
+**脱敏口径（denylist，尽力而为）**：请求头一律不进入摘要（`cookie` / `Authorization` / `kww` 只存在于请求头），body 前缀经 `sanitizeResponseText` 清洗——按 `SENSITIVE_KEY_NAMES` 表（裸键 `cookie`/`token`/`sign`/`auth`…、复合键 `access_token`/`accessToken`/`refreshToken`/`apiKey`…、快手专有 `kww`/`kwfv1`/`hxfalcon`…）把「键名 + 分隔符」后的值替换为 `<redacted>`，键名保留便于定位；键名守卫为前置 `(?<![A-Za-z0-9])` + 后置 `(?![A-Za-z0-9_])`（允许 `__NS_hxfalcon` 这类下划线前缀命中，同时不误伤 `design` / `tokenizer`），另有一遍头风格规则吃 `Authorization: Bearer xxx` / `Cookie: a=b; c=d` 这类含空格写法。属 denylist，「未知键名的密钥」原则上仍可能漏出，因此摘要随错误串还会进入 `replay_records.error_message`（前端回放记录详情直接展示）——**改这里时先确认新增字段名不在敏感表内**。
+
+**传播面**：摘要随 `error` 进入 ① 本模块 warn 日志、② `replay-auto-trigger.log`／`server.log`、③ 飞书／Gotify 告警正文、④ `POST /api/replay/records/sync` 的 400 响应 `message`、⑤ `replay_records.error_message` 与前端回放记录详情。任何新增字段都要按「会被人看到」的标准脱敏。
+
 ### 关键设计
 
 - **数据隔离**：`replay_records` / `replay_settings` / `replay_upload_records` 三张独立表，与录制模块仅共享 `upload_templates`

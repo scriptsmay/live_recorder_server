@@ -10,6 +10,150 @@ const { writeLog } = require('../../utils/proc-log');
 
 const KUAISHOU_API_BASE = 'https://live.kuaishou.com/live_api/playback/list';
 
+// 响应摘要长度上限：摘要会随错误原因进入日志与告警通知，必须限长
+const BODY_PREVIEW_MAX = 300;
+// 结构摘要里每层最多列出的键数
+const STRUCTURE_KEY_MAX = 12;
+
+/**
+ * 敏感字段脱敏：摘要里只允许出现键名，绝不允许出现值。
+ *
+ * 请求头（cookie / Authorization / kww）本就不在摘要输出范围内，这里再兜一层——
+ * 快手风控页 / 跳转串可能把 token、签名参数塞进响应体或 URL，
+ * 用「键名 + 分隔符」定位值并替换为 `<redacted>`。
+ */
+const SENSITIVE_KEY_NAMES = [
+  // 裸键
+  'cookie',
+  'token',
+  'authorization',
+  'auth',
+  'session_id',
+  'sessionId',
+  'sessionid',
+  'secret',
+  'password',
+  'passwd',
+  'signature',
+  'sign',
+  // 「前缀 + token/key」复合键：下划线与 camelCase 两种写法都要覆盖
+  'access_token',
+  'accessToken',
+  'refresh_token',
+  'refreshToken',
+  'auth_token',
+  'authToken',
+  'id_token',
+  'idToken',
+  'client_token',
+  'clientToken',
+  'access_key',
+  'accessKey',
+  'api_key',
+  'apiKey',
+  // 快手专有访问态
+  'kww',
+  'kwfv1',
+  'kwssectoken',
+  'kwscode',
+  'bfb1s',
+  'web_st',
+  'web_ph',
+  'hxfalcon',
+];
+
+/**
+ * 「键名 + 分隔符 + 值」：值替换为 `<redacted>`，键名保留（便于判断是哪个字段泄出来的）。
+ *
+ * 前置 `(?<![A-Za-z0-9])` 允许 `_` / `-` 前缀，这样 `access_token` 里的 `token`、
+ * `__NS_hxfalcon` 里的 `hxfalcon` 都能命中，同时挡住 `design` 这类「敏感词被字母包住」的误伤；
+ * 后置 `(?![A-Za-z0-9_])` 挡住 `tokenizer` 这类后缀误伤。
+ * 键名表是 denylist：宁可多脱一点（只影响诊断可读性），不可漏脱。
+ */
+const SENSITIVE_KEY_PATTERN = new RegExp(
+  `((?<![A-Za-z0-9])(?:${SENSITIVE_KEY_NAMES.join('|')})(?![A-Za-z0-9_])\\s*["']?\\s*[:=]\\s*)("[^"]*"|'[^']*'|[^"',;\\s&}]+)`,
+  'gi'
+);
+
+/**
+ * 头风格写法（`Authorization: Bearer xxx` / `Cookie: a=b; c=d`）：
+ * 这类值可能含空格，前一条只吃得到第一个词，剩下半截会漏出去，所以单独再吃一遍直到值终止符。
+ * 终止符含引号，避免把后面的 JSON 结构一起吞掉。
+ */
+const SENSITIVE_HEADER_PATTERN = new RegExp(
+  `((?<![A-Za-z0-9])(?:authorization|proxy-authorization|cookie|set-cookie)\\s*[:=]\\s*)[^;,"}]*`,
+  'gi'
+);
+
+/**
+ * 把响应文本里的敏感值替换为 `<redacted>`。
+ */
+function sanitizeResponseText(text) {
+  return String(text ?? '')
+    .replace(SENSITIVE_KEY_PATTERN, (_match, prefix) => `${prefix}<redacted>`)
+    .replace(SENSITIVE_HEADER_PATTERN, (_match, prefix) => `${prefix}<redacted>`);
+}
+
+/**
+ * 描述任意 JSON 值的结构（只保留键名与值类型，不保留值内容）。
+ * @param {*} value - 待描述的 JSON 值
+ * @param {number} depth - 还能向下展开的层数，0 时只报类型与键数量
+ */
+function describeValueShape(value, depth) {
+  if (value === null) return 'null';
+  if (Array.isArray(value)) return `array(${value.length})`;
+  const type = typeof value;
+  if (type !== 'object') return type;
+
+  const keys = Object.keys(value);
+  if (depth <= 0) return `object(${keys.length})`;
+  const shown = keys.slice(0, STRUCTURE_KEY_MAX);
+  const omitted = keys.length > shown.length ? `,+${keys.length - shown.length}` : '';
+  return `{${shown.map((key) => `${key}:${describeValueShape(value[key], depth - 1)}`).join(',')}${omitted}}`;
+}
+
+/**
+ * 生成「脱敏后的响应结构摘要」，用于区分风控页 / 限流 / 接口改版。
+ *
+ * 输出三类信息：HTTP 状态与 content-type、body 长度、JSON 结构（键名 + 值类型），
+ * 以及清洗过敏感值并截断的 body 前若干字符。
+ * 请求头一律不进入摘要（cookie / Authorization / kww 都只存在于请求头）。
+ *
+ * @param {Response} response - fetch 响应对象
+ * @param {string} rawBody - 已读出的响应体文本
+ * @param {*} parsedJson - JSON.parse 结果；解析失败传 undefined
+ * @returns {string} 形如 `HTTP 200 content-type=application/json bodyLen=57 structure={...} body="..."`
+ */
+function describeResponse(response, rawBody, parsedJson) {
+  const raw = String(rawBody ?? '');
+  const collapsed = raw.replace(/\s+/g, ' ').trim();
+
+  const status = response?.status ?? '?';
+  const statusText = response?.statusText ? ` ${response.statusText}` : '';
+  const contentType = response?.headers?.get?.('content-type') || '';
+
+  const parts = [`HTTP ${status}${statusText}`];
+  if (contentType) parts.push(`content-type=${contentType}`);
+  // bodyLen 用原始长度（风控页只有几百字节、正常列表几万字节，长度本身就是判据）
+  parts.push(`bodyLen=${raw.length}`);
+  parts.push(parsedJson === undefined ? 'structure=非JSON' : `structure=${describeValueShape(parsedJson, 2)}`);
+
+  if (collapsed) {
+    const sanitized = sanitizeResponseText(collapsed);
+    const preview = sanitized.slice(0, BODY_PREVIEW_MAX);
+    parts.push(`body="${preview}${sanitized.length > BODY_PREVIEW_MAX ? '…' : ''}"`);
+  }
+
+  return parts.join(' ');
+}
+
+/**
+ * 响应异常时把摘要写进日志（生产期由 logger.js 的 console 覆写镜像进 server.log）。
+ */
+function logResponseAnomaly(principalId, detail) {
+  console.warn(`[KuaishouReplay] 回放列表响应异常 principal=${principalId} ${detail}`);
+}
+
 /**
  * 获取快手访问态配置。
  */
@@ -93,12 +237,43 @@ async function fetchLiveList(principalId, cookies, count = 12, cursor = '') {
 
   try {
     const response = await fetch(url.toString(), { method: 'GET', headers, signal: AbortSignal.timeout(15000) });
-    if (!response.ok) {
-      return { error: `HTTP ${response.status}: ${response.statusText}` };
+    // 先读文本再自行 JSON.parse：解析失败时也要能拿到 body 摘要（response.json() 抛错会丢掉原文）
+    let rawBody = '';
+    try {
+      rawBody = await response.text();
+    } catch (err) {
+      // 读 body 阶段失败（响应头已到但传输超时 / 连接中断）：如实报真实原因，
+      // 不能吞成空串后按「响应非 JSON」上报（那会把超时误报成风控页 / 接口改版）
+      const detail = describeResponse(response, rawBody, undefined);
+      logResponseAnomaly(principalId, detail);
+      return { error: `${err.name ? `${err.name}: ` : ''}${err.message} | ${detail}` };
     }
-    const data = await response.json();
+
+    let parsed;
+    let parseError = null;
+    try {
+      parsed = JSON.parse(rawBody);
+    } catch (err) {
+      parseError = err;
+    }
+
+    if (!response.ok) {
+      const detail = describeResponse(response, rawBody, parsed);
+      logResponseAnomaly(principalId, detail);
+      return { error: `HTTP ${response.status}: ${response.statusText} | ${detail}` };
+    }
+
+    if (parseError) {
+      const detail = describeResponse(response, rawBody, undefined);
+      logResponseAnomaly(principalId, detail);
+      return { error: `响应非 JSON: ${parseError.message} | ${detail}` };
+    }
+
+    const data = parsed;
     if (!data || !data.data || !Array.isArray(data.data.list)) {
-      return { error: 'API 响应格式异常' };
+      const detail = describeResponse(response, rawBody, data);
+      logResponseAnomaly(principalId, detail);
+      return { error: `API 响应格式异常 | ${detail}` };
     }
     return { data: data.data };
   } catch (err) {
@@ -293,4 +468,8 @@ module.exports = {
   generateHxfalcon,
   formatTimestamp,
   selectBestStreamFromV3,
+  // 响应摘要（脱敏）：单测直接覆盖，合入前确认不会把 cookie/token 写进日志
+  describeResponse,
+  sanitizeResponseText,
+  describeValueShape,
 };

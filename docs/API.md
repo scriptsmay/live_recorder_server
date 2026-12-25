@@ -1561,6 +1561,8 @@ LLM API Key 由设置页双状态输入框配置（settings 表 `ai_analysis_api
 | `count`        | number  | 否   | 拉取条数，默认 1         |
 | `dry_run`      | boolean | 否   | 只验证参数，不写入数据库 |
 
+失败返回 400，`message` 形如 `获取回放列表失败: API 响应格式异常 | HTTP 200 content-type=application/json bodyLen=57 structure={result:number,message:string} body="..."`——原因里带**脱敏后的响应结构摘要**（请求头不进入摘要，body 前缀按敏感键 denylist 把值替换为 `<redacted>`），用来区分风控页 / 限流 / 接口改版，详见 `docs/ARCHITECTURE.md`「回放列表响应摘要（脱敏）」。
+
 ### POST /api/replay/auto-trigger/scan
 
 手动扫一轮「回放自动触发」（v1.15.0，会话模式 + 定时模式都会判定）。跳过会话模式的扫描周期取号（`replay_auto_trigger_scan_interval_seconds`），但仍受全局总开关 `replay_auto_trigger_enabled` 约束——总开关关闭时返回 `{"skipped":"disabled"}`，这是不发版一键停机的入口。若看门狗已有任一种扫描运行中，返回 `{"skipped":"running"}`，不并发调用外部接口。响应逐个主播给出判定原因（会话模式：`no_room` / `live` / `no_session` / `sync_error` / `nothing_to_do` / 入队计数；定时模式在 `scheduled` 数组里给出 `not_due` / `already_ran` / `live` / `sync_error` / 入队计数），便于定位是哪一环没命中。
